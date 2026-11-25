@@ -1,0 +1,33 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: prod
+resources:
+  - ../../base
+configMapGenerator:
+  - name: dayplanner-config
+    literals:
+      - ENVIRONMENT=prod
+images:
+  - name: ghcr.io/OWNER/dayplanner
+    # Tag aktualizuje Flux po wydaniu wersji (git tag vX.Y.Z → workflow release.yaml).
+    newTag: v0.0.0 # {"$imagepolicy": "flux-system:dayplanner-prod:tag"}
+patches:
+  - target:
+      kind: Ingress
+      name: dayplanner
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: dayplanner.home.lan
+  - target:
+      kind: Deployment
+      name: dayplanner
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 2
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits
+        value:
+          cpu: 500m
+          memory: 256Mi

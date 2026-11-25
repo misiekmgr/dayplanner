@@ -1,0 +1,29 @@
+# Konto tylko do odczytu dla serwera MCP Kubernetes (Claude nie dostaje kubeconfigu admina).
+# kubectl apply -f nas/k3s-vm/mcp-readonly.yaml && bash nas/k3s-vm/make-mcp-kubeconfig.sh
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mcp-readonly
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mcp-readonly-view
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view          # wbudowana rola: odczyt bez Secretów
+subjects:
+  - kind: ServiceAccount
+    name: mcp-readonly
+    namespace: kube-system
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mcp-readonly-token
+  namespace: kube-system
+  annotations:
+    kubernetes.io/service-account.name: mcp-readonly
+type: kubernetes.io/service-account-token

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":semanticCommits", "helpers:pinGitHubActionDigests"],
+  "pre-commit": { "enabled": true },
+  "ignorePaths": ["k8s/overlays/**"],
+  "packageRules": [
+    {
+      "matchManagers": ["pip_requirements", "pre-commit"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "python minor/patch",
+      "automerge": true
+    }
+  ]
+}

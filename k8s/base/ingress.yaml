@@ -1,0 +1,19 @@
+# K3s ma wbudowany Traefik (ingress-nginx został wycofany przez projekt Kubernetes w 2026).
+# Host jest nadpisywany w overlayach.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dayplanner
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: HOST_PLACEHOLDER
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: dayplanner
+                port:
+                  name: http

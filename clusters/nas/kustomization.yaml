@@ -1,0 +1,10 @@
+# Flux stosuje wszystkie pliki z clusters/nas; ten plik ogranicza listę do włączonych faz.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - flux-system            # tworzy `flux bootstrap`
+  - namespaces.yaml
+  - dayplanner-dev.yaml
+  - image-automation.yaml
+  # - dayplanner-prod.yaml # Faza 4
+  # - policies.yaml        # Faza 5

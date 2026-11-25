@@ -1,0 +1,21 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: dev
+resources:
+  - ../../base
+configMapGenerator:
+  - name: dayplanner-config
+    literals:
+      - ENVIRONMENT=dev
+images:
+  - name: ghcr.io/OWNER/dayplanner
+    # Tag aktualizuje Flux (image automation) po każdym buildzie na main.
+    newTag: main-0-0000000 # {"$imagepolicy": "flux-system:dayplanner-dev:tag"}
+patches:
+  - target:
+      kind: Ingress
+      name: dayplanner
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: dayplanner-dev.home.lan

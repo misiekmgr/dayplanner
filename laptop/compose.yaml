@@ -1,0 +1,110 @@
+# Usługi uruchamiane NA LAPTOPIE (Docker Engine w WSL2), żeby odciążyć NAS.
+# Wszystko "na żądanie" — profile włączasz tylko wtedy, gdy pracujesz:
+#
+#   docker compose --profile obs up -d     # Prometheus + Loki + Grafana (~1.2 GB)
+#   docker compose --profile sonar up -d   # lokalny SonarQube + Postgres (~2.5 GB, opcjonalny)
+#   docker compose --profile ai up -d      # Ollama (~4-6 GB z modelem 3B/8B)
+#   docker compose up -d app               # aplikacja lokalnie (http://localhost:8080)
+#
+# Limity pamięci sumują się do budżetu WSL (.wslconfig: memory=10GB).
+name: homelab
+
+services:
+  app:
+    build:
+      context: ..
+      args:
+        COMMIT_SHA: local
+    environment:
+      ENVIRONMENT: local
+    ports: ["8080:8080"]
+    mem_limit: 256m
+
+  # ---------- observability: dane z K3s przychodzą przez Grafana Alloy (remote write / push) ----------
+  prometheus:
+    profiles: [obs]
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=5GB
+      - --web.enable-remote-write-receiver   # Alloy w K3s wypycha tu metryki
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports: ["9090:9090"]
+    mem_limit: 768m
+    restart: unless-stopped
+
+  loki:
+    profiles: [obs]
+    image: grafana/loki:3.5.0
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - loki-data:/loki
+    ports: ["3100:3100"]
+    mem_limit: 384m
+    restart: unless-stopped
+
+  grafana:
+    profiles: [obs]
+    image: grafana/grafana:12.0.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    secrets: [grafana_admin]
+    volumes:
+      - ./observability/grafana-datasources.yaml:/etc/grafana/provisioning/datasources/ds.yaml:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["3000:3000"]
+    mem_limit: 256m
+    restart: unless-stopped
+
+  # ---------- lokalny SonarQube (opcjonalny — CI używa SonarQube Cloud) ----------
+  # Wymaga w WSL: echo 'vm.max_map_count=524288' | sudo tee /etc/sysctl.d/99-sonar.conf && sudo sysctl --system
+  sonarqube:
+    profiles: [sonar]
+    image: sonarqube:community
+    depends_on: [sonar-db]
+    environment:
+      SONAR_JDBC_URL: jdbc:postgresql://sonar-db:5432/sonar
+      SONAR_JDBC_USERNAME: sonar
+      SONAR_JDBC_PASSWORD: sonar   # tylko localhost, nie wystawiaj do LAN
+    volumes:
+      - sonar-data:/opt/sonarqube/data
+      - sonar-extensions:/opt/sonarqube/extensions
+    ports: ["127.0.0.1:9000:9000"]
+    mem_limit: 2g
+
+  sonar-db:
+    profiles: [sonar]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: sonar
+      POSTGRES_PASSWORD: sonar
+      POSTGRES_DB: sonar
+    volumes:
+      - sonar-db:/var/lib/postgresql/data
+    mem_limit: 384m
+
+  # ---------- lokalne LLM (zamiast Ollamy na NAS: J4125 bez GPU jest za wolny) ----------
+  ollama:
+    profiles: [ai]
+    image: ollama/ollama:latest
+    volumes:
+      - ollama-data:/root/.ollama
+    ports: ["127.0.0.1:11434:11434"]
+    mem_limit: 6g
+
+secrets:
+  grafana_admin:
+    file: ./.grafana-admin-password   # echo "silne-haslo" > laptop/.grafana-admin-password
+
+volumes:
+  prometheus-data:
+  loki-data:
+  grafana-data:
+  sonar-data:
+  sonar-extensions:
+  sonar-db:
+  ollama-data:

@@ -1,0 +1,15 @@
+# C:\Users\<user>\.wslconfig — po zmianie: wsl --shutdown
+# Budżet dla laptopa 16 GB: 10 GB dla WSL (Docker + K8s-tools + MCP), 6 GB dla Windows/VS Code/przeglądarki.
+[wsl2]
+memory=10GB
+processors=6
+swap=4GB
+# Lustrzana sieć: WSL ma IP laptopa, usługi z WSL są widoczne w LAN (Alloy z NAS → Prometheus/Loki)
+networkingMode=mirrored
+dnsTunneling=true
+firewall=true
+autoProxy=true
+
+[experimental]
+autoMemoryReclaim=gradual
+sparseVhd=true

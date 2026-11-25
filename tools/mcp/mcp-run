@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# mcp-run <serwer> — jeden punkt startu wszystkich serwerów MCP w WSL.
+#
+# Rozwiązuje trzy problemy z konfiguracji "wsl -- npx ...":
+#   1. Zmienne z bloku "env" w claude_desktop_config.json NIE przechodzą z Windows do WSL
+#      (wsl.exe przekazuje tylko zmienne wymienione w WSLENV) → sekrety ładujemy tutaj.
+#   2. "wsl -- npx" startuje nieinteraktywną powłokę, więc node z nvm nie jest na PATH.
+#   3. Tokeny nie leżą jawnie w JSON-ie na Windows, tylko w ~/.config/mcp/env (chmod 600).
+#
+# Uwaga: stdout należy do protokołu MCP (JSON-RPC) — wszystkie komunikaty tylko na stderr.
+set -euo pipefail
+
+ENV_FILE="${MCP_ENV_FILE:-$HOME/.config/mcp/env}"
+export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/bin:$PATH"
+
+# node z nvm (jeśli używasz nvm zamiast mise) — bez wypisywania czegokolwiek na stdout
+if ! command -v npx >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$HOME/.nvm/nvm.sh" --no-use >/dev/null 2>&1
+  nvm use --silent default >/dev/null 2>&1 || true
+fi
+
+if [ -f "$ENV_FILE" ]; then
+  if [ "$(stat -c %a "$ENV_FILE")" != "600" ]; then
+    echo "mcp-run: $ENV_FILE powinien mieć uprawnienia 600" >&2
+  fi
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+fi
+
+need() { [ -n "${!1:-}" ] || { echo "mcp-run: brak zmiennej $1 w $ENV_FILE" >&2; exit 1; }; }
+
+# Wersje przypięte (zweryfikowane 2026-11-25). Podbijaj świadomie.
+K8S_MCP_VERSION="${K8S_MCP_VERSION:-0.1.3}"
+FS_MCP_VERSION="${FS_MCP_VERSION:-2.4.0}"
+GIT_MCP_VERSION="${GIT_MCP_VERSION:-2026.11.18}"
+PROM_MCP_VERSION="${PROM_MCP_VERSION:-1.6.2}"
+OUTLINE_MCP_VERSION="${OUTLINE_MCP_VERSION:-1.11.0}"
+
+PROJECTS_DIR="${PROJECTS_DIR:-/mnt/c/git}"
+REPO_DIR="${REPO_DIR:-$PROJECTS_DIR/dayplanner}"
+
+server="${1:-}"
+shift || true
+
+case "$server" in
+  kubernetes)
+    # Read-only + osobny kubeconfig z ServiceAccount o roli "view" (nas/k3s-vm/mcp-readonly.yaml)
+    export KUBECONFIG="${MCP_KUBECONFIG:-$HOME/.kube/mcp-readonly.yaml}"
+    exec npx -y "kubernetes-mcp-server@${K8S_MCP_VERSION}" --read-only "$@"
+    ;;
+  github)
+    # Oficjalny serwer GitHub (Go). Fine-grained PAT ograniczony do repo dayplanner.
+    need GITHUB_PERSONAL_ACCESS_TOKEN
+    export GITHUB_TOOLSETS="${GITHUB_TOOLSETS:-repos,issues,pull_requests,actions,code_security}"
+    exec github-mcp-server stdio "$@"
+    ;;
+  filesystem)
+    exec npx -y "@modelcontextprotocol/server-filesystem@${FS_MCP_VERSION}" "$PROJECTS_DIR" "$@"
+    ;;
+  git)
+    # Serwer git jest w Pythonie (PyPI), nie w npm.
+    exec uvx "mcp-server-git==${GIT_MCP_VERSION}" --repository "$REPO_DIR" "$@"
+    ;;
+  vault)
+    # Oficjalny HashiCorp vault-mcp-server. Ma narzędzia zapisu — ograniczenie robi POLITYKA
+    # tokenu (policy "mcp-readonly": tylko list na metadata), nie sam serwer.
+    need VAULT_ADDR
+    need VAULT_TOKEN
+    exec vault-mcp-server stdio "$@"
+    ;;
+  sonarqube)
+    # Oficjalny serwer SonarSource (obraz Docker). SonarQube Cloud: TOKEN + ORG.
+    need SONARQUBE_TOKEN
+    args=(run --init --rm -i -e SONARQUBE_TOKEN)
+    [ -n "${SONARQUBE_ORG:-}" ] && args+=(-e SONARQUBE_ORG)
+    [ -n "${SONARQUBE_URL:-}" ] && args+=(-e SONARQUBE_URL)
+    exec docker "${args[@]}" sonarsource/sonarqube-mcp "$@"
+    ;;
+  prometheus)
+    export PROMETHEUS_URL="${PROMETHEUS_URL:-http://localhost:9090}"
+    exec uvx "prometheus-mcp-server==${PROM_MCP_VERSION}" "$@"
+    ;;
+  outline)
+    # Opcjonalny (tylko jeśli zostajesz przy Outline zamiast docs-as-code).
+    need OUTLINE_API_KEY
+    need OUTLINE_API_URL
+    exec uvx "mcp-outline==${OUTLINE_MCP_VERSION}" "$@"
+    ;;
+  *)
+    echo "Użycie: mcp-run {kubernetes|github|filesystem|git|vault|sonarqube|prometheus|outline}" >&2
+    exit 2
+    ;;
+esac

@@ -1,0 +1,27 @@
+# Wpuszcza tylko obrazy podpisane (cosign keyless) przez workflow CI z gałęzi main tego repo.
+# Podpis jest na digeście, więc retag vX.Y.Z w release.yaml go nie unieważnia.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-dayplanner-signature
+spec:
+  webhookTimeoutSeconds: 30
+  rules:
+    - name: keyless-github-actions
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: [dev, prod]
+      verifyImages:
+        - imageReferences:
+            - "ghcr.io/OWNER/dayplanner*"
+          failureAction: Enforce
+          mutateDigest: true
+          attestors:
+            - entries:
+                - keyless:
+                    issuer: https://token.actions.githubusercontent.com
+                    subject: "https://github.com/OWNER/dayplanner/.github/workflows/ci.yaml@refs/heads/main"
+                    rekor:
+                      url: https://rekor.sigstore.dev

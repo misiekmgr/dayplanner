@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dayplanner
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 120
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0   # stary pod żyje, dopóki nowy nie przejdzie readiness
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: dayplanner
+  template:
+    metadata:
+      labels:
+        app: dayplanner
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true          # wymagane przez politykę Kyverno require-run-as-non-root
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: dayplanner
+          # Tag ustawia overlay (kustomize images) — w base celowo brak tagu.
+          image: ghcr.io/OWNER/dayplanner
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: dayplanner-config   # generowany w overlayu (ENVIRONMENT)
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

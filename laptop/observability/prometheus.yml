@@ -1,0 +1,9 @@
+# Metryki z K3s przychodzą przez remote write (Grafana Alloy na NAS), więc lokalnie
+# scrapujemy tylko sam Prometheus. Gdy laptop jest wyłączony, Alloy buforuje dane w WAL.
+global:
+  scrape_interval: 30s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
