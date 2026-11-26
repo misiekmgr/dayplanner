@@ -14,6 +14,8 @@ omit = ["app/tests/*"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+src = ["app"]                     # moduły z app/ (np. main) to kod projektu — poprawne grupowanie importów
+extend-exclude = ["tools/docs"]   # generatory dokumentów z długimi danymi tekstowymi, nie kod aplikacji
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S"]
