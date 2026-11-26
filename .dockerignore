@@ -1,0 +1,14 @@
+.git
+.github
+**/__pycache__
+**/.pytest_cache
+app/tests
+k8s
+clusters
+docs
+laptop
+nas
+tools
+*.md
+coverage.xml
+.venv

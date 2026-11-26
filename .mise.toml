@@ -1,0 +1,15 @@
+# Narzędzia CLI projektu: `mise install` w katalogu repo (https://mise.jdx.dev).
+# Zastępuje ręczne curl|bash dla każdego narzędzia; wersje są wspólne dla laptopa i dokumentacji.
+[tools]
+python = "3.12"
+node = "22"
+uv = "latest"
+kubectl = "latest"
+kustomize = "latest"
+helm = "latest"
+flux2 = "latest"
+k9s = "latest"
+cosign = "latest"
+gh = "latest"
+terraform = "latest"
+vault = "latest"

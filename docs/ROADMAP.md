@@ -100,7 +100,7 @@ Jeśli chcesz mieć lokalną kopię, nie stawiaj serwera Git, tylko backup. Nocn
 
 ```
 cd /volume1/backup/git && \
-  ( [ -d dayplanner.git ] || git clone --mirror https://github.com/OWNER/dayplanner.git ) && \
+  ( [ -d dayplanner.git ] || git clone --mirror https://github.com/<login>/dayplanner.git ) && \
   git -C dayplanner.git remote update --prune
 ```
 
@@ -118,6 +118,32 @@ Katalog objęty Hyper Backup lub snapshotami Btrfs daje lokalną kopię z histor
 | 5 | Jakość i polityki: SonarQube Cloud, Kyverno | 4–9 sty |
 | 6 | IaC: Terraform (GitHub + Vault), Ansible (VM + K3s) | 10–15 sty |
 
+## Jak korzystać z komend
+
+Pierwsza linia każdego bloku mówi, gdzie go uruchomić:
+
+| Znacznik | Gdzie |
+|---|---|
+| `# [WSL]` | terminal Ubuntu-24.04 na laptopie (np. terminal VS Code), w katalogu repo |
+| `# [PowerShell admin]` | PowerShell w Windows uruchomiony jako administrator |
+| `# [VM k3s]` | VM z K3s (`ssh k3s`) |
+| `# [NAS]` | Synology DSM (`ssh nas`) |
+| `[przeglądarka]` | kroki, których nie da się wykonać z CLI |
+
+Wartości w `<nawiasach>` uzupełniasz sam. Pozostałe komendy korzystają ze zmiennych, które ustawiasz raz:
+
+```
+# [WSL]
+cat >> ~/.bashrc <<'EOF'
+# --- dayplanner homelab ---
+export GH_USER=misiekmgr
+export REPO_DIR=$HOME/projects/dayplanner
+export NAS_IP=192.168.10.220 K3S_IP=192.168.10.20 LAPTOP_IP=192.168.10.246
+export WIN_HOME=/mnt/c/Users/User
+EOF
+source ~/.bashrc && cd "$REPO_DIR"
+```
+
 ## Faza 0 — Laptop: WSL2, Docker, narzędzia (23–29 lis)
 
 ### Cel fazy
@@ -126,35 +152,53 @@ VS Code pracuje w WSL2, Docker Engine działa natywnie w WSL, wszystkie CLI są 
 
 ### Krok 1 — limity WSL2
 
-Plik `laptop/wslconfig.example` ustawia 10 GB RAM i 6 vCPU dla WSL, sieć `mirrored` i automatyczne zwalnianie pamięci. Tryb `mirrored` sprawia, że usługi z WSL są widoczne w LAN pod IP laptopa (potrzebne dla Alloy → Prometheus).
+Plik `laptop/wslconfig.example` ustawia 10 GB RAM i 6 vCPU dla WSL oraz automatyczne zwalnianie pamięci.
+
+> Laptop ma Windows 10 22H2. WSL działa tam w trybie NAT: dostaje adres z sieci 172.x, który zmienia się po każdym restarcie WSL, i nie jest widoczny z LAN. Tryb `networkingMode=mirrored`, `dnsTunneling` i firewall Hyper-V (`New-NetFirewallHyperVRule`) są dostępne dopiero od Windows 11 22H2. Alloy na NAS musi jednak wysyłać dane do Prometheusa i Lokiego w WSL, więc skrypt `laptop/wsl-portproxy.ps1` przekierowuje porty 9090/3100/3000 z IP laptopa (192.168.10.246) do WSL (`netsh interface portproxy`) i dodaje regułę firewalla ograniczoną do sieci 192.168.10.0/24. Po aktualizacji do Windows 11 wystarczy tryb mirrored, a skrypt można usunąć.
 
 ```
 # [WSL] kopia obecnej konfiguracji i nowa wersja z repo
 cp "$WIN_HOME/.wslconfig" "$WIN_HOME/.wslconfig.bak" 2>/dev/null || true
 cp laptop/wslconfig.example "$WIN_HOME/.wslconfig"
 
-# [WSL] zapisywanie uprawnień plików na /mnt/c (chmod, bit wykonywalności)
-grep -q '^\[automount\]' /etc/wsl.conf || sudo tee -a /etc/wsl.conf >/dev/null <<'EOF'
-
-[automount]
-options = "metadata,umask=022,fmask=011"
-EOF
+# [WSL] skrypt przekierowania portów na dysk Windows (zadanie harmonogramu uruchamia go stamtąd)
+mkdir -p "$WIN_HOME/scripts" && cp laptop/wsl-portproxy.ps1 "$WIN_HOME/scripts/"
 ```
 
 ```
-# [PowerShell admin] restart WSL i ruch przychodzący do WSL tylko na portach observability
+# [PowerShell admin] restart WSL z nową konfiguracją
 wsl --shutdown
-New-NetFirewallHyperVRule -Name "WSL-obs" -DisplayName "WSL observability" `
-  -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' `
-  -Protocol TCP -LocalPorts 9090,3100,3000
+
+# [PowerShell admin] sieć domowa jako Private (reguła firewalla działa tylko w tym profilu)
+Get-NetConnectionProfile | Format-Table Name, InterfaceAlias, NetworkCategory
+Set-NetConnectionProfile -InterfaceAlias "<Wi-Fi lub Ethernet>" -NetworkCategory Private
+
+# [PowerShell admin] pierwsze uruchomienie: przekierowanie portów + reguła firewalla
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\scripts\wsl-portproxy.ps1"
+
+# [PowerShell admin] uruchamianie przy każdym logowaniu (IP WSL zmienia się po restarcie)
+$action  = New-ScheduledTaskAction -Execute "powershell.exe" `
+  -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$env:USERPROFILE\scripts\wsl-portproxy.ps1`""
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$trigger.Delay = "PT1M"
+Register-ScheduledTask -TaskName "WSL portproxy" -Action $action -Trigger $trigger -RunLevel Highest -Force
 ```
+
+Po każdym ręcznym `wsl --shutdown` uruchom skrypt jeszcze raz (albo `Start-ScheduledTask "WSL portproxy"`).
 
 ```
 # [WSL] po ponownym otwarciu terminala
 free -g | head -2                          # total ≈ 9–10
-mount | grep ' /mnt/c ' | grep -o metadata # opcja aktywna
-ip -4 -br addr | grep 192.168.1            # w trybie mirrored WSL ma IP laptopa
+hostname -I | cut -d' ' -f1                # IP WSL (172.x) — na to wskazuje portproxy
 ```
+
+```
+# [PowerShell admin] stan przekierowania
+netsh interface portproxy show v4tov4      # 192.168.10.246:9090 -> <IP WSL>:9090 itd.
+Get-NetFirewallRule -DisplayName "WSL observability (LAN)" | Format-Table DisplayName, Enabled, Profile
+```
+
+Pełny test z NAS jest w sekcji Observability, gdy usługi już działają.
 
 ### Krok 2 — Docker Engine w WSL (zamiast Docker Desktop)
 
@@ -222,11 +266,11 @@ cat >> ~/.ssh/config <<'EOF'
 Host github.com
   IdentityFile ~/.ssh/github_ed25519
 Host nas nas.home.lan
-  HostName 192.168.1.10
+  HostName 192.168.10.220
   User <uzytkownik-dsm>
   IdentityFile ~/.ssh/homelab_ed25519
 Host k3s k3s.home.lan
-  HostName 192.168.1.20
+  HostName 192.168.10.20
   User <uzytkownik-vm>
   IdentityFile ~/.ssh/homelab_ed25519
 EOF
@@ -248,7 +292,7 @@ ssh nas 'uname -a'                          # logowanie bez hasła
 
 ### Krok 5 — repozytorium na GitHubie
 
-> Repo leży w `/mnt/c/git/dayplanner` (dysk Windows). Dostęp z WSL idzie przez 9P, więc `git status`, pytest i kontekst `docker build` są kilka razy wolniejsze niż na ext4, a obserwowanie zmian plików (inotify) bywa zawodne. Bez opcji `metadata` w `/etc/wsl.conf` bity uprawnień nie są zapisywane, dlatego w repo ustawiono `git config core.filemode false`. Zalecane ustawienie w `/etc/wsl.conf`: sekcja `[automount]` z `options = "metadata,umask=022,fmask=011"`, a potem `wsl --shutdown`.
+> Repo leży w systemie plików Linuksa (`~/projects/dayplanner`, ext4), a nie na dysku Windows (`/mnt/c`). Na `/mnt/c` git, pytest, pre-commit i `docker build` działają kilka razy wolniej, bity wykonywalności nie trafiają do gita, a obserwowanie zmian plików bywa zawodne. VS Code otwiera repo przez rozszerzenie WSL (`code ~/projects/dayplanner`), a Eksplorator Windows widzi je pod `\\wsl.localhost\Ubuntu-24.04\home\michal\projects\dayplanner`.
 
 ```
 # [WSL] 1) placeholder OWNER → Twój login (przed pierwszym commitem; docs/ pomijamy celowo)
@@ -264,9 +308,15 @@ make lint test
 pre-commit install --hook-type pre-commit --hook-type commit-msg
 pre-commit run --all-files
 
-# [WSL] 4) pierwszy commit i publiczne repo na GitHubie
-git add . && git commit -m "chore: initial scaffold"
-gh repo create dayplanner --public --source . --remote origin --push
+# [WSL] 4) commit: usuń z indeksu pliki, które ignoruje .gitignore (np. __pycache__), dodaj resztę
+git rm -r --cached --ignore-unmatch -q app/__pycache__ app/tests/__pycache__
+git add . && git status --short && git commit -m "chore: initial scaffold"
+
+# [WSL] 5) publiczne repo na GitHubie (tworzone tylko, jeśli jeszcze nie istnieje) i push
+gh auth setup-git
+gh repo view "$GH_USER/dayplanner" >/dev/null 2>&1 || gh repo create "$GH_USER/dayplanner" --public
+git remote get-url origin >/dev/null 2>&1 || git remote add origin "https://github.com/$GH_USER/dayplanner.git"
+git push -u origin main
 gh repo edit --enable-squash-merge --enable-merge-commit=false --enable-rebase-merge=false --delete-branch-on-merge
 gh repo view --web
 ```
@@ -287,57 +337,109 @@ Jednowęzłowy K3s w VM na Synology, dostępny z WSL. DNS `home.lan` rozwiązywa
 
 ### Krok 1 — adresy IP
 
-Ustaw rezerwacje DHCP w routerze. W całym repo przyjęto: NAS `192.168.1.10`, VM K3s `192.168.1.20`, laptop `192.168.1.30`.
+Ustaw rezerwacje DHCP w routerze. W całym repo przyjęto: NAS `192.168.10.220`, VM K3s `192.168.10.20`, laptop `192.168.10.246`.
 
-### Krok 2 — VM w Virtual Machine Manager
+### Krok 2 — Pi-hole v6 (DNS home.lan)
 
-1. DSM → Centrum pakietów → Virtual Machine Manager (wymaga wolumenu Btrfs).
-2. Utwórz VM: Ubuntu Server 24.04 LTS (ISO), 2 vCPU, 4 GB RAM, dysk 40 GB, sieć mostkowana (IP `192.168.1.20`).
-3. Podczas instalacji włącz OpenSSH i dodaj klucz `homelab_ed25519.pub`.
-4. Wyłącz swap w VM (`sudo swapoff -a` i usuń wpis z `/etc/fstab`).
+Pi-hole idzie pierwszy, bo kolejne kroki używają nazw `*.home.lan`. Wpisy DNS są zdefiniowane deklaratywnie w `FTLCONF_dns_hosts` w `nas/pihole/compose.yaml`, bez skryptu ani API (endpoint `/api/customdns` z v1 nie istnieje w Pi-hole v6).
 
-### Krok 3 — instalacja K3s
-
-Skrypt jest w `nas/k3s-vm/install-k3s.sh`. Uruchom go w VM. Instaluje K3s z kanału stable z wbudowanym Traefikiem (porty 80/443 na IP VM), szyfrowaniem Secretów i logiem audytu.
+1. [przeglądarka] DSM → Centrum pakietów → zainstaluj Container Manager (tworzy udział `docker`).
+2. Wgraj pliki i uruchom kontener:
 
 ```
-scp nas/k3s-vm/install-k3s.sh k3s.home.lan:
-ssh k3s.home.lan 'bash install-k3s.sh'
+# [WSL] pliki na NAS + hasło w .env (chmod 600), bez zapisywania hasła w historii powłoki
+ssh nas 'mkdir -p /volume1/docker/pihole'
+scp -O nas/pihole/compose.yaml nas:/volume1/docker/pihole/compose.yaml
+read -rsp "Hasło do panelu Pi-hole: " P && echo
+ssh nas "umask 077 && printf 'PIHOLE_PASSWORD=%s\n' '$P' > /volume1/docker/pihole/.env"; unset P
+
+# [NAS] start (sudo zapyta o hasło DSM)
+ssh -t nas 'cd /volume1/docker/pihole && sudo docker compose up -d && sudo docker compose ps'
 ```
 
-### Krok 4 — kubeconfig w WSL
+Jeśli start kończy się błędem „port 53 already in use”, sprawdź, co zajmuje port: `ssh -t nas 'sudo netstat -tulpn | grep :53'` (zwykle pakiet DNS Server w DSM, który trzeba wyłączyć).
 
 ```
-ssh k3s.home.lan 'sudo cat /etc/rancher/k3s/k3s.yaml' > ~/.kube/config
+# [WSL] test bezpośrednio na Pi-hole
+dig +short @$NAS_IP dayplanner-dev.home.lan    # 192.168.10.20
+dig +short @$NAS_IP grafana.home.lan           # 192.168.10.246
+dig +short @$NAS_IP github.com                 # publiczny adres (upstream działa)
+```
+
+3. [przeglądarka] Router → DHCP → serwer DNS: `192.168.10.220`. Odnów dzierżawę na laptopie:
+
+```
+# [PowerShell admin]
+ipconfig /renew
+Resolve-DnsName dayplanner-dev.home.lan
+```
+
+```
+# [WSL] WSL (NAT) pyta DNS przez Windows, więc po zmianie w routerze widzi też nazwy home.lan
+getent hosts k3s.home.lan
+```
+
+Panel: http://nas.home.lan:8053/admin
+
+### Krok 3 — VM w Virtual Machine Manager
+
+1. [przeglądarka] DSM → Centrum pakietów → Virtual Machine Manager (wymaga wolumenu Btrfs).
+2. [przeglądarka] Utwórz VM: Ubuntu Server 24.04 LTS (ISO), 2 vCPU, 4 GB RAM, dysk 40 GB, sieć mostkowana. IP `192.168.10.20` przez rezerwację DHCP.
+3. Podczas instalacji Ubuntu włącz OpenSSH i zaimportuj klucz (wklej zawartość `~/.ssh/homelab_ed25519.pub`).
+4. Po instalacji:
+
+```
+# [WSL] logowanie (jeśli klucza nie dodałeś w instalatorze, najpierw: ssh-copy-id -i ~/.ssh/homelab_ed25519.pub k3s)
+ssh k3s 'hostname && free -m'
+
+# [VM k3s] swap off, aktualizacje, agent gościa
+ssh -t k3s 'sudo swapoff -a && sudo sed -i "/\sswap\s/s/^/#/" /etc/fstab && \
+  sudo apt-get update && sudo apt-get -y upgrade && \
+  sudo apt-get install -y qemu-guest-agent unattended-upgrades && \
+  sudo systemctl enable --now qemu-guest-agent'
+```
+
+### Krok 4 — instalacja K3s
+
+Skrypt `nas/k3s-vm/install-k3s.sh` instaluje K3s z kanału stable z wbudowanym Traefikiem (porty 80/443 na IP VM), szyfrowaniem Secretów i logiem audytu.
+
+```
+# [WSL]
+scp nas/k3s-vm/install-k3s.sh k3s:
+ssh -t k3s 'sudo bash install-k3s.sh'
+```
+
+### Krok 5 — kubeconfig w WSL
+
+```
+# [WSL] kubeconfig admina (plik na VM jest tylko dla roota, więc kopiujemy go przez katalog domowy)
+mkdir -p ~/.kube
+ssh -t k3s 'sudo install -m 600 -o "$USER" /etc/rancher/k3s/k3s.yaml ~/k3s.yaml'
+scp k3s:k3s.yaml ~/.kube/config && ssh k3s 'rm -f ~/k3s.yaml'
 sed -i 's/127.0.0.1/k3s.home.lan/' ~/.kube/config && chmod 600 ~/.kube/config
 kubectl get nodes -o wide
-```
 
-Osobny kubeconfig tylko do odczytu dla MCP:
-
-```
+# [WSL] osobny kubeconfig tylko do odczytu dla MCP
 kubectl apply -f nas/k3s-vm/mcp-readonly.yaml
-bash nas/k3s-vm/make-mcp-kubeconfig.sh     # → ~/.kube/mcp-readonly.yaml
+bash nas/k3s-vm/make-mcp-kubeconfig.sh        # → ~/.kube/mcp-readonly.yaml, na końcu wypisuje "no"
 ```
 
-### Krok 5 — Pi-hole v6 (DNS home.lan)
-
-Plik `nas/pihole/compose.yaml` → DSM Container Manager → Projekt (ścieżka `/volume1/docker/pihole`). Hasło ustaw w pliku `.env` obok (`PIHOLE_PASSWORD=...`, chmod 600). Wpisy DNS są zdefiniowane deklaratywnie w `FTLCONF_dns_hosts`, bez skryptu ani API (endpoint `/api/customdns` z v1 nie istnieje w Pi-hole v6).
+### Nazwy DNS
 
 | Nazwa | IP | Usługa |
 |---|---|---|
-| nas.home.lan, docs.home.lan | 192.168.1.10 | DSM, (Outline) |
-| k3s.home.lan, vault.home.lan | 192.168.1.20 | API K3s, Vault (Traefik) |
-| dayplanner-dev.home.lan, dayplanner.home.lan | 192.168.1.20 | aplikacja dev / prod (Traefik, port 80) |
-| laptop.home.lan, grafana / prometheus / loki.home.lan | 192.168.1.30 | usługi na laptopie |
+| nas.home.lan, docs.home.lan | 192.168.10.220 | DSM, (Outline) |
+| k3s.home.lan, vault.home.lan | 192.168.10.20 | API K3s, Vault (Traefik) |
+| dayplanner-dev.home.lan, dayplanner.home.lan | 192.168.10.20 | aplikacja dev / prod (Traefik, port 80) |
+| laptop.home.lan, grafana / prometheus / loki.home.lan | 192.168.10.246 | usługi na laptopie |
 
-W routerze ustaw Pi-hole (`192.168.1.10`) jako DNS w DHCP. Tryb `dnsTunneling` w WSL przejmie DNS Windowsa, więc ręczna edycja `/etc/resolv.conf` nie jest potrzebna.
+WSL generuje `/etc/resolv.conf` wskazujący na Windows, a Windows pyta Pi-hole, więc ręczna edycja `/etc/resolv.conf` (jak w v1) nie jest potrzebna. Jeśli `getent hosts k3s.home.lan` w WSL nic nie zwraca, a `Resolve-DnsName` w Windows działa, uruchom w PowerShell `wsl --shutdown` i otwórz terminal ponownie.
 
 ### Weryfikacja fazy 1
 
 - [ ] `kubectl get nodes` z WSL pokazuje węzeł Ready
 - [ ] `kubectl -n kube-system get pods` pokazuje traefik Running
-- [ ] `nslookup dayplanner-dev.home.lan` zwraca 192.168.1.20 (z Windows i z WSL)
+- [ ] `nslookup dayplanner-dev.home.lan` zwraca 192.168.10.20 (z Windows i z WSL)
 - [ ] `KUBECONFIG=~/.kube/mcp-readonly.yaml kubectl auth can-i delete pods -A` zwraca „no”
 
 ## Faza 2 — Aplikacja, CI, Flux i auto-deploy dev (7–13 gru)
@@ -369,7 +471,17 @@ dayplanner/
 - Zależności runtime są w `app/requirements.txt` (flask, gunicorn), a deweloperskie w `requirements-dev.txt` (pytest, ruff), więc pytest nie trafia do obrazu.
 - Dockerfile deklaruje `ARG COMMIT_SHA` → `ENV COMMIT_SHA`, a CI przekazuje wartość przez `build-args`. W v1 brakowało ARG, więc aplikacja zawsze zwracała `unknown`.
 - Użytkownik ma numeryczny UID 10001, więc kubelet może zweryfikować `runAsNonRoot`.
-- Lokalnie: `make run` → http://localhost:8080.
+
+```
+# [WSL] testy, obraz i aplikacja lokalnie
+. .venv/bin/activate
+make lint test
+make run                                  # zostaw uruchomione
+# [WSL] drugi terminal
+curl -s localhost:8080/ | jq              # "commit": "<sha>", "environment": "local"
+curl -s localhost:8080/health
+make scan                                 # Trivy: CVE HIGH/CRITICAL w obrazie
+```
 
 ### Krok 2 — CI (`.github/workflows/ci.yaml`)
 
@@ -383,31 +495,91 @@ Najważniejsze poprawki względem v1:
 - skan i podpis używają digestu z wyjścia `steps.build.outputs.digest` (krok build ma `id: build`);
 - wszystkie joby działają na `ubuntu-latest`.
 
-Po pierwszym pushu ustaw widoczność pakietu w GitHub → Packages → dayplanner → Package settings na Public, żeby K3s pobierał obraz bez imagePullSecret.
+Pierwszy przebieg przez PR (ruleset jeszcze nie istnieje, więc kolejność kroków ma znaczenie):
 
-### Krok 3 — reguły gałęzi main (Settings → Rules → Rulesets)
+```
+# [WSL]
+git switch -c ci/first-run
+git commit --allow-empty -m "ci: first pipeline run"
+git push -u origin ci/first-run
+gh pr create --fill
+gh pr checks --watch                      # test + build (bez push)
+gh pr merge --squash --delete-branch
+git switch main && git pull
 
-- Require a pull request before merging; wymagane zatwierdzenia: 0 (przy pracy solo nie możesz zatwierdzić własnego PR-a, więc wymaganie 1 zatwierdzenia z v1 zablokowałoby każdy merge).
-- Require status checks: `test`, `build`.
-- Block force pushes, Restrict deletions, Require linear history.
-- Bypass list: Deploy keys (tylko Flux commituje tagi obrazów bezpośrednio na main).
+# [WSL] przebieg na main publikuje obraz
+gh run watch "$(gh run list --branch main --workflow CI --limit 1 --json databaseId -q '.[0].databaseId')"
+gh api "/users/$GH_USER/packages/container/dayplanner/versions" -q '.[].metadata.container.tags'
+```
+
+### Krok 3 — publiczny pakiet w GHCR
+
+[przeglądarka] Widoczność pakietu nie ma endpointu w API dla kont osobistych, więc zmień ją w UI. Adres strony:
+
+```
+# [WSL]
+echo "https://github.com/users/$GH_USER/packages/container/dayplanner/settings"
+# Danger Zone → Change visibility → Public. Test anonimowego pobrania:
+docker logout ghcr.io; docker pull "ghcr.io/$GH_USER/dayplanner:sha-$(git rev-parse origin/main)"
+```
 
 ### Krok 4 — bootstrap Flux
 
-Utwórz fine-grained PAT (Administration R/W i Contents R/W dla repo dayplanner). Jest potrzebny tylko na czas bootstrapu, bo Flux dalej używa deploy key.
+Bootstrap robi commit bezpośrednio na `main`, więc uruchamiasz go przed włączeniem rulesetu. Token z `gh` wystarczy na czas bootstrapu, bo Flux dalej używa własnego deploy key.
 
 ```
-export GITHUB_TOKEN=<PAT>
-flux bootstrap github \
-  --owner=<login> --repository=dayplanner --personal \
+# [WSL]
+flux check --pre
+GITHUB_TOKEN=$(gh auth token) flux bootstrap github \
+  --owner="$GH_USER" --repository=dayplanner --personal \
   --branch=main --path=clusters/nas \
   --read-write-key \
   --components-extra=image-reflector-controller,image-automation-controller
+git pull                                   # pobierz clusters/nas/flux-system/
+flux check
+flux get kustomizations                    # flux-system, dayplanner-dev
 ```
 
-Flux tworzy `clusters/nas/flux-system/` i zaczyna stosować `clusters/nas/kustomization.yaml`: namespaces, `dayplanner-dev` i image automation.
+Flux zaczyna stosować `clusters/nas/kustomization.yaml`: namespaces, `dayplanner-dev` i image automation.
 
-### Krok 5 — jak działa deploy na dev
+### Krok 5 — ruleset dla main
+
+Zasady:
+- PR wymagany, 0 zatwierdzeń (przy pracy solo nie możesz zatwierdzić własnego PR-a; wymóg 1 zatwierdzenia z v1 zablokowałby każdy merge);
+- wymagane checki `test` i `build`, liniowa historia, zakaz force push i usuwania gałęzi;
+- wyjątek dla deploy keys, żeby Flux mógł commitować tagi obrazów.
+
+```
+# [WSL]
+gh api -X POST "repos/$GH_USER/dayplanner/rulesets" --input - <<'EOF'
+{
+  "name": "main",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+  "bypass_actors": [ { "actor_id": null, "actor_type": "DeployKey", "bypass_mode": "always" } ],
+  "rules": [
+    { "type": "deletion" },
+    { "type": "non_fast_forward" },
+    { "type": "required_linear_history" },
+    { "type": "pull_request", "parameters": {
+        "required_approving_review_count": 0,
+        "dismiss_stale_reviews_on_push": false,
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false } },
+    { "type": "required_status_checks", "parameters": {
+        "strict_required_status_checks_policy": false,
+        "required_status_checks": [ { "context": "test" }, { "context": "build" } ] } }
+  ]
+}
+EOF
+gh api "repos/$GH_USER/dayplanner/rulesets" -q '.[] | [.id, .name, .enforcement] | @tsv'
+```
+
+Jeśli API odrzuci wpis `DeployKey`, utwórz ruleset bez `bypass_actors`, a wyjątek dodaj w UI: Settings → Rules → main → Bypass list → Add bypass → Deploy keys.
+
+### Krok 6 — jak działa deploy na dev
 
 1. CI publikuje obraz `main-42-a1b2c3d`.
 2. `ImagePolicy dayplanner-dev` wybiera najwyższy numer runu.
@@ -415,9 +587,24 @@ Flux tworzy `clusters/nas/flux-system/` i zaczyna stosować `clusters/nas/kustom
 4. Kustomization `dayplanner-dev` stosuje zmianę i czeka na Ready (`wait: true`). Nieudany rollout oznacza stan NotReady, a stare pody dalej obsługują ruch (`maxUnavailable: 0`).
 
 ```
-flux get images all
-flux get kustomizations --watch
-curl http://dayplanner-dev.home.lan/
+# [WSL] wymuś skan zamiast czekać na interwał
+flux reconcile image repository dayplanner
+flux reconcile image update dayplanner
+flux get images all                        # ImagePolicy dayplanner-dev → main-<run>-<sha7>
+git pull && git log -1 --format='%an: %s'  # fluxcdbot: chore(deploy): update images [skip ci]
+flux reconcile kustomization dayplanner-dev --with-source
+kubectl -n dev get pods,ingress
+curl -s http://dayplanner-dev.home.lan/ | jq
+```
+
+Diagnostyka, gdy coś nie działa:
+
+```
+# [WSL]
+flux get all -A --status-selector ready=false
+flux logs --level=error --since=30m
+kubectl -n dev describe pod -l app=dayplanner | tail -20
+kubectl -n dev get events --sort-by=.lastTimestamp | tail
 ```
 
 ### Weryfikacja fazy 2
@@ -436,7 +623,8 @@ curl http://dayplanner-dev.home.lan/
 ### Krok 1 — Vault (standalone, dane na PVC)
 
 ```
-helm repo add hashicorp https://helm.releases.hashicorp.com
+# [WSL]
+helm repo add hashicorp https://helm.releases.hashicorp.com && helm repo update
 helm install vault hashicorp/vault -n security --create-namespace \
   --set injector.enabled=false \
   --set server.dataStorage.size=1Gi \
@@ -446,20 +634,34 @@ helm install vault hashicorp/vault -n security --create-namespace \
   --set server.ingress.ingressClassName=traefik \
   --set 'server.ingress.hosts[0].host=vault.home.lan'
 
-kubectl -n security exec vault-0 -- vault operator init -key-shares=1 -key-threshold=1 -format=json > ~/vault-init.json
-# Klucz unseal i root token przenieś do menedżera haseł i usuń plik.
-kubectl -n security exec vault-0 -- vault operator unseal <UNSEAL_KEY>
+
+# [WSL] inicjalizacja (jednorazowo) i odpieczętowanie
+kubectl -n security wait --for=jsonpath='{.status.phase}'=Running pod/vault-0 --timeout=180s
+(umask 077; kubectl -n security exec vault-0 -- vault operator init -key-shares=1 -key-threshold=1 -format=json > ~/vault-init.json)
+kubectl -n security exec vault-0 -- vault operator unseal "$(jq -r '.unseal_keys_b64[0]' ~/vault-init.json)"
+
+# [WSL] CLI z laptopa przez Traefik
+export VAULT_ADDR=http://vault.home.lan
+export VAULT_TOKEN=$(jq -r .root_token ~/vault-init.json)
+vault status                               # Sealed: false
 ```
 
-Po restarcie poda Vault jest zapieczętowany, więc trzeba ponowić `unseal`. To świadomy kompromis w homelabie. Auto-unseal wymaga KMS.
+Przenieś `unseal_keys_b64[0]` i `root_token` z `~/vault-init.json` do menedżera haseł. Plik usuń dopiero po kroku 2 (`shred -u ~/vault-init.json`).
+
+Po restarcie poda Vault jest zapieczętowany, więc trzeba ponowić `unseal`. To świadomy kompromis w homelabie, bo auto-unseal wymaga KMS. Komenda po restarcie (klucz wklejasz z menedżera haseł):
+
+```
+# [WSL]
+kubectl -n security exec -it vault-0 -- vault operator unseal
+```
 
 ### Krok 2 — sekrety i polityki
 
 ```
-export VAULT_ADDR=http://vault.home.lan VAULT_TOKEN=<root>
+# [WSL] (VAULT_ADDR i VAULT_TOKEN ustawione w kroku 1)
 vault secrets enable -path=kv kv-v2
-vault kv put kv/dayplanner/dev groq_api_key=<klucz-dev>
-vault kv put kv/dayplanner/prod groq_api_key=<klucz-prod>
+read -rsp "Groq API key (dev): " K && echo && vault kv put kv/dayplanner/dev groq_api_key="$K"; unset K
+read -rsp "Groq API key (prod): " K && echo && vault kv put kv/dayplanner/prod groq_api_key="$K"; unset K
 
 vault policy write eso-dayplanner - <<'EOF'
 path "kv/data/dayplanner/*" { capabilities = ["read"] }
@@ -475,19 +677,37 @@ vault write auth/kubernetes/role/eso \
   bound_service_account_namespaces=external-secrets \
   policies=eso-dayplanner ttl=1h
 
-vault token create -policy=mcp-readonly -period=720h -display-name=mcp   # → ~/.config/mcp/env
+
+# [WSL] token dla MCP prosto do ~/.config/mcp/env (plik tworzy tools/mcp/install.sh)
+MCP_TOKEN=$(vault token create -policy=mcp-readonly -period=720h -display-name=mcp -field=token)
+sed -i "s|^VAULT_TOKEN=.*|VAULT_TOKEN=$MCP_TOKEN|" ~/.config/mcp/env; unset MCP_TOKEN
+
+# [WSL] token administracyjny zamiast roota, potem unieważnienie roota
+vault policy write admin - <<'EOF'
+path "*" { capabilities = ["create", "read", "update", "delete", "list", "sudo"] }
+EOF
+vault token create -policy=admin -period=168h -display-name=admin -field=token   # zapisz w menedżerze haseł
+vault token revoke "$(jq -r .root_token ~/vault-init.json)"
+shred -u ~/vault-init.json
+export VAULT_TOKEN=<token-admin>
 ```
 
-Polityka `mcp-readonly` pozwala Claude'owi listować ścieżki bez odczytu wartości. Root token unieważnij po konfiguracji (`vault token revoke`), a do administracji używaj osobnego tokenu admina.
+Polityka `mcp-readonly` pozwala Claude'owi listować ścieżki bez odczytu wartości. Nowy root token wygenerujesz w razie potrzeby kluczem unseal (`vault operator generate-root`).
 
 ### Krok 3 — External Secrets Operator (Kubernetes auth, bez statycznego tokenu)
 
 ```
-helm repo add external-secrets https://charts.external-secrets.io
-helm install external-secrets external-secrets/external-secrets -n external-secrets --create-namespace
+# [WSL]
+helm repo add external-secrets https://charts.external-secrets.io && helm repo update
+helm install external-secrets external-secrets/external-secrets -n external-secrets --create-namespace --wait
 ```
 
+ClusterSecretStore ma `path: kv`, więc `remoteRef.key` to `dayplanner/<env>` bez prefiksu (w v1 prefiks się dublował).
+
 ```
+# [WSL] 1) ClusterSecretStore (zasób platformy, poza overlayami aplikacji)
+mkdir -p k8s/platform
+cat > k8s/platform/cluster-secret-store.yaml <<'EOF'
 apiVersion: external-secrets.io/v1
 kind: ClusterSecretStore
 metadata:
@@ -505,12 +725,17 @@ spec:
           serviceAccountRef:
             name: external-secrets
             namespace: external-secrets
----
+EOF
+kubectl apply -f k8s/platform/cluster-secret-store.yaml
+kubectl get clustersecretstore vault        # STATUS Valid, READY True
+
+# [WSL] 2) ExternalSecret w każdym overlayu
+for env in dev prod; do
+cat > k8s/overlays/$env/external-secret.yaml <<EOF
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: dayplanner
-  namespace: dev
 spec:
   refreshInterval: 15m
   secretStoreRef:
@@ -521,11 +746,26 @@ spec:
   data:
     - secretKey: GROQ_API_KEY
       remoteRef:
-        key: dayplanner/dev      # względem path: kv (w v1 prefiks się dublował)
+        key: dayplanner/$env
         property: groq_api_key
+EOF
+(cd k8s/overlays/$env && kustomize edit add resource external-secret.yaml)
+done
+
+# [WSL] 3) sekret jako zmienne środowiskowe w Deployment
+perl -0pi -e 's/(name: dayplanner-config[^\n]*\n)/$1            - secretRef:\n                name: dayplanner-secrets\n/' k8s/base/deployment.yaml
+make k8s-render | grep -A4 envFrom
+
+# [WSL] 4) PR → merge → Flux
+git switch -c feat/vault-secrets
+git add k8s && git commit -m "feat: load app secrets from Vault via ESO"
+git push -u origin HEAD && gh pr create --fill && gh pr checks --watch
+gh pr merge --squash --delete-branch && git switch main && git pull
+flux reconcile kustomization dayplanner-dev --with-source
+kubectl -n dev get externalsecret,secret     # SecretSynced, dayplanner-secrets
 ```
 
-Pliki ExternalSecret dodaj do `k8s/overlays/dev` i `k8s/overlays/prod`, a w Deployment dopisz `envFrom: secretRef: dayplanner-secrets`.
+Overlay prod czeka na Fazę 4, ale ExternalSecret jest już w nim gotowy.
 
 ### Krok 4 — skanowanie CVE
 
@@ -536,9 +776,22 @@ CI używa Grype (mniej RAM, oficjalna akcja `anchore/scan-action`). Build kończ
 Job `build` na main generuje SBOM SPDX (`anchore/sbom-action`), podpisuje obraz (`cosign sign`) i dołącza SBOM jako atestację (`cosign attest`). Tożsamość pochodzi z tokenu OIDC GitHub Actions (`permissions: id-token: write`), więc nie ma kluczy do przechowywania. Ręczna weryfikacja:
 
 ```
-cosign verify ghcr.io/<login>/dayplanner:main-42-a1b2c3d \
-  --certificate-identity=https://github.com/<login>/dayplanner/.github/workflows/ci.yaml@refs/heads/main \
-  --certificate-oidc-issuer=https://token.actions.githubusercontent.com
+# [WSL] najnowszy obraz z main
+IMG="ghcr.io/$GH_USER/dayplanner:sha-$(git rev-parse origin/main)"
+ID="https://github.com/$GH_USER/dayplanner/.github/workflows/ci.yaml@refs/heads/main"
+ISS=https://token.actions.githubusercontent.com
+
+cosign verify "$IMG" --certificate-identity="$ID" --certificate-oidc-issuer="$ISS" | jq '.[0].optional.Subject'
+cosign verify-attestation "$IMG" --type spdxjson \
+  --certificate-identity="$ID" --certificate-oidc-issuer="$ISS" \
+  | jq -r '.payload' | base64 -d | jq '.predicate.packages | length'   # liczba pakietów w SBOM
+```
+
+Alerty CVE z CI:
+
+```
+# [WSL]
+gh api "repos/$GH_USER/dayplanner/code-scanning/alerts?state=open" -q '.[] | [.rule.severity, .rule.id] | @tsv'
 ```
 
 W klastrze podpis weryfikuje Kyverno (`k8s/policies/verify-image-signature.yaml`, Faza 5).
@@ -556,7 +809,7 @@ W klastrze podpis weryfikuje Kyverno (`k8s/policies/verify-image-signature.yaml`
 
 ### Weryfikacja fazy 3
 
-- [ ] Po restarcie poda `vault-0` i `unseal` sekrety są na miejscu
+- [ ] Restart Vault nie gubi danych: `kubectl -n security delete pod vault-0`, potem `kubectl -n security exec -it vault-0 -- vault operator unseal` i `vault kv get kv/dayplanner/dev`
 - [ ] `kubectl -n dev get secret dayplanner-secrets` istnieje, a ExternalSecret ma status SecretSynced
 - [ ] Obraz z celową podatnością (np. stara wersja bazowa) blokuje build
 - [ ] `cosign verify` przechodzi, a SBOM jest widoczny jako atestacja (`cosign download attestation`)
@@ -573,31 +826,93 @@ W klastrze podpis weryfikuje Kyverno (`k8s/policies/verify-image-signature.yaml`
 
 ### Krok 1 — Environment prod
 
-GitHub → Settings → Environments → `prod`: Required reviewers (Ty), Deployment tags: `v*`. Możesz zatwierdzać własne wdrożenia, jeśli opcja „Prevent self-review” jest wyłączona.
-
-### Krok 2 — włącz prod w Flux
-
-W `clusters/nas/kustomization.yaml` odkomentuj `dayplanner-prod.yaml`, a potem commit przez PR.
-
-### Krok 3 — wydanie
+Wymagany recenzent to Ty (możesz zatwierdzać własne wdrożenia, bo `prevent_self_review` jest wyłączone). Wdrożenia dozwolone tylko z tagów `v*`.
 
 ```
-git checkout main && git pull
+# [WSL]
+gh api -X PUT "repos/$GH_USER/dayplanner/environments/prod" --input - <<EOF
+{
+  "reviewers": [ { "type": "User", "id": $(gh api user -q .id) } ],
+  "prevent_self_review": false,
+  "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true }
+}
+EOF
+gh api -X POST "repos/$GH_USER/dayplanner/environments/prod/deployment-branch-policies" -f name='v*' -f type=tag
+gh api "repos/$GH_USER/dayplanner/environments/prod" -q '{name, rules: [.protection_rules[].type]}'
+```
+
+### Krok 2 — pierwsze wydanie
+
+Wydanie idzie przed włączeniem prod we Flux. Dzięki temu overlay prod ma już prawdziwy tag, zanim Flux zacznie go wdrażać (placeholder `v0.0.0` skończyłby się błędem ImagePullBackOff).
+
+```
+# [WSL] tag na bieżącym main
+git switch main && git pull
 git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
+
+# [WSL] zatwierdzenie wdrożenia z CLI (alternatywa: przycisk "Review deployments" w zakładce Actions)
+sleep 15
+RUN=$(gh run list --workflow Release --limit 1 --json databaseId -q '.[0].databaseId')
+ENV_ID=$(gh api "repos/$GH_USER/dayplanner/environments/prod" -q .id)
+gh api -X POST "repos/$GH_USER/dayplanner/actions/runs/$RUN/pending_deployments" \
+  -F "environment_ids[]=$ENV_ID" -f state=approved -f comment="release v0.1.0"
+gh run watch "$RUN"
+gh release view v0.1.0
+
+# [WSL] Flux wykrywa v0.1.0 i commituje go do overlay prod
+flux reconcile image repository dayplanner && flux reconcile image update dayplanner
+git pull && grep newTag k8s/overlays/prod/kustomization.yaml      # newTag: v0.1.0
 ```
 
-Workflow `release.yaml` czeka na zatwierdzenie, a potem nadaje istniejącemu obrazowi `sha-<commit>` tag `v0.1.0`. Sprawdza przy tym, że digest się nie zmienił, więc podpis pozostaje ważny. Na koniec tworzy GitHub Release z notatkami. `ImagePolicy dayplanner-prod` (semver) wykrywa tag, Flux commituje go do `k8s/overlays/prod` i wdraża.
+Workflow `release.yaml` nadaje istniejącemu obrazowi `sha-<commit>` tag `v0.1.0` i sprawdza, że digest się nie zmienił, więc podpis pozostaje ważny. Na koniec tworzy GitHub Release z notatkami.
+
+### Krok 3 — włącz prod w Flux
+
+```
+# [WSL]
+git switch -c feat/enable-prod
+sed -i 's|^  # - dayplanner-prod.yaml.*|  - dayplanner-prod.yaml|' clusters/nas/kustomization.yaml
+git diff
+git commit -am "feat: enable prod environment in Flux"
+git push -u origin HEAD && gh pr create --fill && gh pr checks --watch
+gh pr merge --squash --delete-branch && git switch main && git pull
+flux reconcile kustomization flux-system --with-source
+flux get kustomizations                    # dayplanner-prod Ready
+kubectl -n prod get pods
+curl -s http://dayplanner.home.lan/ | jq
+```
 
 ### Krok 4 — rollback
 
-- Nieudany rollout: nowe pody nie przechodzą readiness, stare dalej obsługują ruch (`maxUnavailable: 0`), a Kustomization ma stan NotReady.
-- Szybki rollback ręczny działa, ale Flux go cofnie przy następnej rekoncyliacji:
-  - `flux suspend kustomization dayplanner-prod` zatrzymuje Flux;
-  - `kubectl -n prod rollout undo deployment/dayplanner` przywraca poprzednią wersję.
-- Rollback w modelu GitOps (docelowy):
-  1. `flux suspend image update dayplanner` wstrzymuje automatyczne aktualizacje tagów.
-  2. Ustaw poprzedni tag w `k8s/overlays/prod/kustomization.yaml` i scal przez PR.
-  3. Napraw błąd i wydaj `v0.1.2`, a potem `flux resume image update dayplanner`.
+Nieudany rollout: nowe pody nie przechodzą readiness, stare dalej obsługują ruch (`maxUnavailable: 0`), a Kustomization ma stan NotReady.
+
+Szybki rollback ręczny (Flux cofnąłby go przy następnej rekoncyliacji, dlatego najpierw go wstrzymujesz):
+
+```
+# [WSL]
+flux suspend kustomization dayplanner-prod
+kubectl -n prod rollout history deployment/dayplanner
+kubectl -n prod rollout undo deployment/dayplanner
+kubectl -n prod rollout status deployment/dayplanner
+```
+
+Rollback w modelu GitOps (docelowy). Wstrzymanie image automation zatrzymuje też aktualizacje dev, bo obie polityki obsługuje jedna automatyzacja.
+
+```
+# [WSL] 1) wstrzymaj automatyczne tagi i przywróć poprzednią wersję przez PR
+PREV=v0.1.0
+flux suspend image update dayplanner
+git switch main && git pull && git switch -c fix/rollback-prod
+perl -pi -e "s/newTag: v[0-9.]+/newTag: $PREV/" k8s/overlays/prod/kustomization.yaml
+git commit -am "fix: roll back prod to $PREV"
+git push -u origin HEAD && gh pr create --fill && gh pr checks --watch
+gh pr merge --squash --delete-branch && git switch main && git pull
+flux resume kustomization dayplanner-prod 2>/dev/null; flux reconcile kustomization dayplanner-prod --with-source
+
+# [WSL] 2) po naprawie: nowa wersja i wznowienie automatyki
+git tag -a v0.1.2 -m "v0.1.2" && git push origin v0.1.2   # + zatwierdzenie jak w kroku 2
+flux resume image update dayplanner
+```
 
 ### Krok 5 — NetworkPolicy
 
@@ -606,7 +921,18 @@ Plik `k8s/base/networkpolicy.yaml` jest wspólny dla dev i prod:
 - wpuszcza ruch tylko z Traefika (kube-system) na port 8080;
 - pozwala wychodzić do DNS klastra i na HTTPS do internetu (np. Groq API), ale bez dostępu do sieci 192.168.0.0/16 i pozostałych prywatnych zakresów.
 
-K3s egzekwuje NetworkPolicy (wbudowany kube-router).
+K3s egzekwuje NetworkPolicy (wbudowany kube-router). Testy:
+
+```
+# [WSL] z Traefika (przez Ingress): działa
+curl -s -o /dev/null -w '%{http_code}\n' http://dayplanner.home.lan/health        # 200
+# [WSL] z innego namespace bezpośrednio do serwisu: blokada
+kubectl -n default run np-test --rm -it --restart=Never --image=busybox:1.36 -- \
+  wget -qO- -T 5 http://dayplanner.prod.svc.cluster.local/health || echo "zablokowane: OK"
+# [WSL] wyjście z poda do LAN: blokada
+kubectl -n prod exec deploy/dayplanner -- python -c \
+  "import urllib.request;urllib.request.urlopen('http://192.168.10.220:5000',timeout=5)" || echo "LAN zablokowany: OK"
+```
 
 ### Weryfikacja fazy 4
 
@@ -614,33 +940,64 @@ K3s egzekwuje NetworkPolicy (wbudowany kube-router).
 - [ ] Po zatwierdzeniu `curl http://dayplanner.home.lan/` zwraca `"environment": "prod"`, a `kubectl -n prod get pods` pokazuje 2 repliki
 - [ ] Digest obrazu na prod jest identyczny jak na dev (`kubectl get pod -o jsonpath='{..imageID}'`)
 - [ ] Zły endpoint w probe: rollout nie przechodzi, stara wersja dalej odpowiada
-- [ ] `kubectl -n dev run t --rm -it --image=busybox:1.36 -- wget -qO- http://dayplanner.prod` kończy się timeoutem
+- [ ] Testy NetworkPolicy z kroku 5: ruch z Ingress działa, z innego namespace i do LAN jest blokowany
 
 ## Faza 5 — SonarQube Cloud i Kyverno (4–9 sty)
 
 ### Krok 1 — SonarQube Cloud
 
-1. sonarcloud.io → zaloguj przez GitHub → zaimportuj organizację i repo dayplanner.
-2. Administration → Analysis Method: wyłącz Automatic Analysis (analiza idzie z CI, z pokryciem testami).
-3. Dodaj sekret `SONAR_TOKEN` w GitHub i uzupełnij `sonar-project.properties` (organization, projectKey).
-4. Quality gate „Sonar way”: pokrycie nowego kodu ≥ 80%, duplikacje ≤ 3%, ocena A, brak nowych krytycznych problemów.
+1. [przeglądarka] sonarcloud.io → zaloguj przez GitHub → Analyze new project → zaimportuj organizację (klucz organizacji = Twój login) i repo dayplanner.
+2. [przeglądarka] Projekt → Administration → Analysis Method: wyłącz Automatic Analysis (analiza idzie z CI, z pokryciem testami).
+3. [przeglądarka] My Account → Security → Generate Token. Skopiuj token.
+4. Sekret w GitHub i sprawdzenie konfiguracji:
 
-Job `test` uruchamia skan z `sonar.qualitygate.wait=true`, więc niezaliczony gate blokuje merge.
+```
+# [WSL]
+gh secret set SONAR_TOKEN --repo "$GH_USER/dayplanner"     # wklej token
+grep -E 'organization|projectKey' sonar-project.properties  # <login> i <login>_dayplanner
+# token także dla MCP SonarQube
+read -rsp "SONAR token: " T && echo && sed -i "s|^SONARQUBE_TOKEN=.*|SONARQUBE_TOKEN=$T|; s|^SONARQUBE_ORG=.*|SONARQUBE_ORG=$GH_USER|" ~/.config/mcp/env; unset T
+```
 
-Lokalnie (opcjonalnie): `docker compose --profile sonar up -d` w `laptop/` daje SonarQube na http://localhost:9000, który możesz połączyć z rozszerzeniem SonarQube for IDE w trybie connected mode.
+5. Wymagany check `SonarCloud Code Analysis` nie jest potrzebny, bo job `test` uruchamia skan z `sonar.qualitygate.wait=true`, a niezaliczony gate oblewa `test`, który już jest wymagany w rulesecie.
+
+Quality gate „Sonar way”: pokrycie nowego kodu ≥ 80%, duplikacje ≤ 3%, ocena A, brak nowych krytycznych problemów.
+
+Lokalnie (opcjonalnie) SonarQube na laptopie, do połączenia z rozszerzeniem SonarQube for IDE w trybie connected mode:
+
+```
+# [WSL]
+cd "$REPO_DIR/laptop" && docker compose --profile sonar up -d
+until curl -s localhost:9000/api/system/status | grep -q '"UP"'; do sleep 5; done; echo "SonarQube: http://localhost:9000 (admin/admin)"
+```
 
 ### Krok 2 — Kyverno z oszczędnymi ustawieniami
 
 ```
-helm repo add kyverno https://kyverno.github.io/kyverno/
-helm install kyverno kyverno/kyverno -n kyverno --create-namespace \
+# [WSL]
+helm repo add kyverno https://kyverno.github.io/kyverno/ && helm repo update
+helm install kyverno kyverno/kyverno -n kyverno --create-namespace --wait \
   --set admissionController.replicas=1 \
   --set backgroundController.replicas=1 \
   --set cleanupController.enabled=false \
   --set reportsController.resources.limits.memory=128Mi
+kubectl -n kyverno get pods
+
+# [WSL] najpierw sucha próba polityk na istniejących zasobach (bez blokowania)
+kubectl apply -k k8s/policies --dry-run=server
+
+# [WSL] włączenie polityk przez Flux
+git switch main && git pull && git switch -c feat/kyverno-policies
+sed -i 's|^  # - policies.yaml.*|  - policies.yaml|' clusters/nas/kustomization.yaml
+git commit -am "feat: enforce Kyverno policies"
+git push -u origin HEAD && gh pr create --fill && gh pr checks --watch
+gh pr merge --squash --delete-branch && git switch main && git pull
+flux reconcile kustomization flux-system --with-source
+kubectl get clusterpolicy                     # READY True dla 4 polityk
+kubectl -n dev rollout restart deployment/dayplanner && kubectl -n dev rollout status deployment/dayplanner
 ```
 
-Polityki w `k8s/policies/` (włącz `policies.yaml` w `clusters/nas/kustomization.yaml`):
+Polityki w `k8s/policies/`:
 
 | Polityka | Co wymusza |
 |---|---|
@@ -649,8 +1006,21 @@ Polityki w `k8s/policies/` (włącz `policies.yaml` w `clusters/nas/kustomizatio
 | disallow-latest-tag | jawny tag lub digest, zakaz `:latest` |
 | verify-dayplanner-signature | podpis cosign z workflow `ci.yaml@refs/heads/main`, podmiana tagu na digest |
 
-Deployment aplikacji spełnia wszystkie polityki. W v1 `require-run-as-non-root` blokowała własną aplikację.
+Deployment aplikacji spełnia wszystkie polityki. W v1 `require-run-as-non-root` blokowała własną aplikację. Testy odrzucenia:
 
+```
+# [WSL] latest + root + brak limitów → odrzucone
+kubectl -n dev run t1 --image=nginx:latest
+# [WSL] niepodpisany obraz (zbudowany lokalnie, z pominięciem CI) → odrzucony przez verify-dayplanner-signature
+gh auth refresh -h github.com -s write:packages,delete:packages
+echo "$(gh auth token)" | docker login ghcr.io -u "$GH_USER" --password-stdin
+docker build -t "ghcr.io/$GH_USER/dayplanner:unsigned-test" . && docker push "ghcr.io/$GH_USER/dayplanner:unsigned-test"
+kubectl -n dev run t2 --image="ghcr.io/$GH_USER/dayplanner:unsigned-test" \
+  --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"t2","image":"ghcr.io/'"$GH_USER"'/dayplanner:unsigned-test","resources":{"limits":{"cpu":"100m","memory":"64Mi"}}}]}}'
+# [WSL] sprzątanie testowego tagu
+gh api -X DELETE "/user/packages/container/dayplanner/versions/$(gh api /user/packages/container/dayplanner/versions -q '.[] | select(.metadata.container.tags | index("unsigned-test")) | .id')"
+kubectl get policyreport -A
+```
 ### Weryfikacja fazy 5
 
 - [ ] Obniżenie pokrycia poniżej 80% w PR: quality gate Failed, merge zablokowany
@@ -672,36 +1042,154 @@ Terraform nie zarządza zasobami Kubernetes, którymi zarządza Flux. Dwa narzę
 
 ### Krok 1 — Terraform
 
+Stan: backend lokalny (`terraform.tfstate` jest w `.gitignore`) z kopią w Hyper Backup. Terraform uruchamiasz z laptopa, bo GitHub-hosted runner nie dosięgnie Vault w LAN. Zasoby, które już istnieją (repo, Environment, polityki Vault), importujesz, zamiast tworzyć je od nowa.
+
 ```
-terraform/
-├── providers.tf      # integrations/github, hashicorp/vault
-├── github.tf         # github_repository, github_repository_ruleset, github_repository_environment, github_actions_secret
-├── vault.tf          # vault_mount, vault_policy, vault_kubernetes_auth_backend_role
-├── variables.tf
-└── outputs.tf
+# [WSL] 1) pliki
+mkdir -p terraform && cd terraform
+
+cat > providers.tf <<'EOF'
+terraform {
+  required_version = ">= 1.9"
+  required_providers {
+    github = { source = "integrations/github", version = "~> 6.0" }
+    vault  = { source = "hashicorp/vault", version = "~> 5.0" }
+  }
+}
+
+variable "github_owner" { type = string }
+
+provider "github" { owner = var.github_owner } # token ze zmiennej GITHUB_TOKEN
+provider "vault" {}                            # VAULT_ADDR i VAULT_TOKEN ze środowiska
+EOF
+
+cat > github.tf <<'EOF'
+data "github_user" "me" { username = var.github_owner }
+
+resource "github_repository" "dayplanner" {
+  name                   = "dayplanner"
+  visibility             = "public"
+  has_issues             = true
+  allow_merge_commit     = false
+  allow_rebase_merge     = false
+  allow_squash_merge     = true
+  delete_branch_on_merge = true
+  vulnerability_alerts   = true
+}
+
+resource "github_repository_environment" "prod" {
+  repository  = github_repository.dayplanner.name
+  environment = "prod"
+  reviewers {
+    users = [data.github_user.me.id]
+  }
+  deployment_branch_policy {
+    protected_branches     = false
+    custom_branch_policies = true
+  }
+}
+EOF
+
+cat > vault.tf <<'EOF'
+resource "vault_policy" "eso_dayplanner" {
+  name   = "eso-dayplanner"
+  policy = <<-HCL
+    path "kv/data/dayplanner/*" { capabilities = ["read"] }
+  HCL
+}
+
+resource "vault_policy" "mcp_readonly" {
+  name   = "mcp-readonly"
+  policy = <<-HCL
+    path "kv/metadata/*" { capabilities = ["list"] }
+  HCL
+}
+EOF
+
+# [WSL] 2) init + import istniejących zasobów
+export GITHUB_TOKEN=$(gh auth token) TF_VAR_github_owner=$GH_USER
+export VAULT_ADDR=http://vault.home.lan VAULT_TOKEN=<token-admin>
+terraform init
+terraform import github_repository.dayplanner dayplanner
+terraform import github_repository_environment.prod dayplanner:prod
+terraform import vault_policy.eso_dayplanner eso-dayplanner
+terraform import vault_policy.mcp_readonly mcp-readonly
+
+# [WSL] 3) cel: plan bez zmian; różnice usuwasz w kodzie, nie w GitHubie/Vault
+terraform fmt && terraform validate
+terraform plan
+cd "$REPO_DIR"
 ```
 
-Stan: backend lokalny z kopią w Hyper Backup na start. Terraform uruchamiasz z laptopa, bo GitHub-hosted runner nie dosięgnie Vault w LAN. CI robi tylko `terraform fmt -check`, `terraform validate` i tflint.
-
-Import istniejących zasobów zamiast tworzenia od zera: `terraform import github_repository.dayplanner dayplanner`.
+Ćwiczenie: dopisz w `github.tf` zasób `github_repository_ruleset` odpowiadający rulesetowi z Fazy 2 i zaimportuj go (`terraform import github_repository_ruleset.main dayplanner:<id>`, gdzie id pochodzi z `gh api repos/$GH_USER/dayplanner/rulesets`).
 
 ### Krok 2 — Ansible
 
-```
-ansible/
-├── inventory.yml           # k3s.home.lan, ansible_user, klucz homelab_ed25519
-├── playbooks/site.yml      # common + k3s
-└── roles/
-    ├── common/             # apt upgrade, unattended-upgrades, swapoff, chrony
-    └── k3s/                # instalacja (jak nas/k3s-vm/install-k3s.sh), creates: /usr/local/bin/k3s
-```
-
-```
-ansible -i ansible/inventory.yml all -m ping
-ansible-playbook -i ansible/inventory.yml ansible/playbooks/site.yml --check --diff
-```
-
 Ansible celuje w VM z Ubuntu, nie w DSM (DSM nie ma standardowego Pythona ani menedżera pakietów).
+
+```
+# [WSL] 1) inwentarz i playbook
+mkdir -p ansible/playbooks
+cat > ansible/inventory.yml <<'EOF'
+all:
+  hosts:
+    k3s:
+      ansible_host: 192.168.10.20
+      ansible_user: <uzytkownik-vm>
+      ansible_ssh_private_key_file: ~/.ssh/homelab_ed25519
+EOF
+
+cat > ansible/playbooks/site.yml <<'EOF'
+- name: Baseline VM + K3s
+  hosts: k3s
+  become: true
+  tasks:
+    - name: Upgrade packages
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+        upgrade: safe
+
+    - name: Base packages
+      ansible.builtin.apt:
+        name: [unattended-upgrades, chrony, qemu-guest-agent]
+        state: present
+
+    - name: Disable swap now
+      ansible.builtin.command: swapoff -a
+      when: ansible_swaptotal_mb > 0
+      changed_when: true
+
+    - name: Disable swap in fstab
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^([^#].*\sswap\s.*)$'
+        replace: '# \1'
+
+    - name: Install K3s (stable)
+      ansible.builtin.shell: >
+        curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=stable sh -s - server
+        --tls-san k3s.home.lan --write-kubeconfig-mode 600 --secrets-encryption
+      args:
+        creates: /usr/local/bin/k3s
+
+    - name: K3s node is Ready
+      ansible.builtin.command: k3s kubectl wait --for=condition=Ready node --all --timeout=120s
+      changed_when: false
+EOF
+
+# [WSL] 2) połączenie, sucha próba, wykonanie (-K pyta o hasło sudo na VM)
+ansible -i ansible/inventory.yml all -m ping
+ansible-playbook -i ansible/inventory.yml ansible/playbooks/site.yml -K --check --diff
+ansible-playbook -i ansible/inventory.yml ansible/playbooks/site.yml -K
+
+# [WSL] 3) idempotencja: drugi przebieg ma mieć changed=0
+ansible-playbook -i ansible/inventory.yml ansible/playbooks/site.yml -K | tail -3
+
+# [WSL] 4) commit
+git switch -c feat/iac && git add terraform/*.tf terraform/.terraform.lock.hcl ansible && git commit -m "feat: add Terraform and Ansible IaC"
+git push -u origin HEAD && gh pr create --fill
+```
 
 ### Weryfikacja fazy 6
 
@@ -754,29 +1242,34 @@ chore(deps): update flask to 3.1.3
 
 ### Observability: Alloy na NAS → stos na laptopie
 
-Na laptopie uruchom `cd laptop && docker compose --profile obs up -d`. W K3s zainstaluj chart `grafana/k8s-monitoring` (Alloy + kube-state-metrics + logi podów) z celami na laptopie. Przykładowe values:
+Na laptopie stos Prometheus + Loki + Grafana, a w K3s chart `grafana/k8s-monitoring` (Alloy + kube-state-metrics + logi podów) z celami na laptopie. Values są w `nas/k8s-monitoring-values.yaml`. Ich struktura zależy od wersji chartu, więc przy problemach porównaj z `helm show values grafana/k8s-monitoring`.
 
 ```
-cluster:
-  name: nas-k3s
-destinations:
-  - name: prometheus
-    type: prometheus
-    url: http://laptop.home.lan:9090/api/v1/write
-  - name: loki
-    type: loki
-    url: http://laptop.home.lan:3100/loki/api/v1/push
-clusterMetrics:
-  enabled: true
-podLogs:
-  enabled: true
-```
+# [WSL] 1) stos na laptopie
+cd "$REPO_DIR/laptop"
+(umask 077; openssl rand -base64 24 > .grafana-admin-password) && cat .grafana-admin-password
+docker compose --profile obs up -d && docker compose ps
+curl -s localhost:9090/-/ready; echo; curl -s localhost:3100/ready; echo
 
-Struktura values zależy od wersji chartu, więc sprawdź ją dla wersji, którą instalujesz.
+# [WSL] 2) czy NAS widzi laptopa (portproxy + firewall z Fazy 0; jeśli nie, uruchom ponownie wsl-portproxy.ps1)
+ssh k3s 'curl -s -m 5 http://laptop.home.lan:9090/-/ready'
+
+# [WSL] 3) Alloy w K3s
+cd "$REPO_DIR"
+helm repo add grafana https://grafana.github.io/helm-charts && helm repo update
+helm install k8s-monitoring grafana/k8s-monitoring -n monitoring --create-namespace \
+  -f nas/k8s-monitoring-values.yaml --wait
+kubectl -n monitoring get pods
+
+# [WSL] 4) dane dochodzą
+curl -s 'localhost:9090/api/v1/query?query=count(kube_pod_info)' | jq '.data.result[0].value[1]'
+curl -s -G localhost:3100/loki/api/v1/labels | jq '.data'
+echo "Grafana: http://grafana.home.lan:3000 (admin / hasło z laptop/.grafana-admin-password)"
+```
 
 ### Pozostałe
 
-- Renovate: zainstaluj aplikację GitHub; konfiguracja jest w `renovate.json` (pinowanie akcji do digestów, automerge minor/patch dla Pythona).
+- Renovate: [przeglądarka] https://github.com/apps/renovate → Install → wybierz repo dayplanner. Konfiguracja jest w `renovate.json` (pinowanie akcji do digestów, automerge minor/patch dla Pythona). Pierwszy PR „Configure Renovate” scal komendą `gh pr merge --squash <numer>`.
 - Powiadomienia Flux: Provider `github` + Alert publikują status wdrożenia jako status commita w GitHub.
 - Backup: snapshot VM w Virtual Machine Manager, Hyper Backup katalogów `/volume1/docker`, `vault operator raft snapshot` niepotrzebny przy storage file (wystarczy snapshot VM).
 - cert-manager: TLS w LAN z własnym CA (ClusterIssuer typu CA); przy własnej domenie Let's Encrypt DNS-01.
@@ -801,15 +1294,47 @@ Claude Desktop, Claude Code i VS Code uruchamiają ten sam skrypt `~/.local/bin/
 - uruchamia właściwy serwer w przypiętej wersji.
 
 ```
-bash tools/mcp/install.sh          # binarki github-mcp-server i vault-mcp-server, mcp-run, szablon env
-nano ~/.config/mcp/env             # tokeny
+# [WSL] 1) instalacja: binarki github-mcp-server i vault-mcp-server, mcp-run, szablon ~/.config/mcp/env
+cd "$REPO_DIR"
+bash tools/mcp/install.sh
+command -v mcp-run                 # ~/.local/bin/mcp-run
+```
+
+2. [przeglądarka] Fine-grained PAT dla GitHub MCP: https://github.com/settings/personal-access-tokens/new. Repository access: tylko dayplanner. Uprawnienia: Contents R/W, Issues R/W, Pull requests R/W, Actions R, Code scanning alerts R, Metadata R.
+
+```
+# [WSL] 3) tokeny do pliku env (Vault i Sonar dopisują komendy z Faz 3 i 5)
+read -rsp "GitHub PAT: " T && echo && sed -i "s|^GITHUB_PERSONAL_ACCESS_TOKEN=.*|GITHUB_PERSONAL_ACCESS_TOKEN=$T|" ~/.config/mcp/env; unset T
+stat -c '%a %n' ~/.config/mcp/env  # 600
+
+# [WSL] 4) test każdego serwera: odpowiedź JSON na initialize
+for s in kubernetes github filesystem git vault sonarqube prometheus; do
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}' \
+    | timeout 90 mcp-run "$s" 2>/dev/null | head -c 100
+  echo "  ← $s"
+done
+```
+
+```
+# [WSL] 5) Claude Desktop: kopia zapasowa istniejącej konfiguracji i nowa wersja
+CD="$WIN_HOME/AppData/Roaming/Claude"
+mkdir -p "$CD"
+[ -f "$CD/claude_desktop_config.json" ] && cp "$CD/claude_desktop_config.json" "$CD/claude_desktop_config.json.bak"
+cp tools/mcp/claude_desktop_config.json "$CD/claude_desktop_config.json"
+```
+
+Jeśli kopia zapasowa zawierała inne serwery, przenieś je ręcznie do nowego pliku. Instalacja Claude Desktop ze Sklepu Microsoft trzyma konfigurację w `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\`. Po zmianie zamknij Claude Desktop z zasobnika (Quit) i uruchom ponownie.
+
+```
+# [WSL] 6) Claude Code w repo czyta .mcp.json (przy pierwszym uruchomieniu zapyta o zgodę na serwery projektu)
+cd "$REPO_DIR" && claude mcp list
 ```
 
 | Serwer | Pakiet (zweryfikowany 25.11.2026) | Uprawnienia |
 |---|---|---|
 | kubernetes | npm `kubernetes-mcp-server` z `--read-only` | kubeconfig SA z rolą `view` |
 | github | `github/github-mcp-server` (oficjalny, binarka) | fine-grained PAT, tylko repo dayplanner |
-| filesystem | npm `@modelcontextprotocol/server-filesystem` | `/mnt/c/git` |
+| filesystem | npm `@modelcontextprotocol/server-filesystem` | `~/projects` |
 | git | PyPI `mcp-server-git` (uvx) | repo dayplanner |
 | vault | `hashicorp/vault-mcp-server` (oficjalny) | token z polityką `mcp-readonly` (tylko list) |
 | sonarqube | Docker `sonarsource/sonarqube-mcp` (oficjalny) | token SonarQube Cloud |
@@ -825,10 +1350,41 @@ Pliki konfiguracyjne w repo:
 
 ### Weryfikacja
 
-- [ ] Każdy serwer startuje ręcznie: `mcp-run kubernetes` czeka na stdin bez błędów na stderr
+- [ ] Pętla testowa z kroku 4 wypisuje JSON (`{"result":...`) dla każdego serwera
 - [ ] Claude Desktop → ikona narzędzi pokazuje 7 serwerów
 - [ ] „Pokaż pody w namespace dev” działa, a „usuń pod” jest odrzucone (read-only)
 - [ ] Vault MCP listuje ścieżki, ale nie zwraca wartości
+
+## Ściąga: codzienne komendy
+
+```
+# [WSL] start dnia: dashboardy na laptopie
+cd "$REPO_DIR/laptop" && docker compose --profile obs up -d && cd "$REPO_DIR"
+
+# [WSL] nowa zmiana
+git switch main && git pull && git switch -c feature/<nazwa>
+. .venv/bin/activate && make lint test
+git add -A && git commit -m "feat: <opis>"
+git push -u origin HEAD && gh pr create --fill
+gh pr checks --watch && gh pr merge --squash --delete-branch && git switch main && git pull
+
+# [WSL] stan wdrożeń
+flux get kustomizations && flux get images all
+kubectl get pods -A -l app=dayplanner
+curl -s http://dayplanner-dev.home.lan/ | jq
+
+# [WSL] wydanie na prod
+git switch main && git pull
+git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z
+gh run list --workflow Release --limit 1          # zatwierdź: komenda z Fazy 4, krok 2, albo UI
+
+# [WSL] po restarcie NAS/VM
+kubectl get nodes && kubectl -n security exec -it vault-0 -- vault operator unseal
+flux reconcile kustomization flux-system --with-source
+
+# [WSL] koniec dnia: zwolnij RAM laptopa
+cd "$REPO_DIR/laptop" && docker compose --profile obs --profile sonar --profile ai stop
+```
 
 ## AI w aplikacji
 

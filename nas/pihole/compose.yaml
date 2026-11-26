@@ -1,6 +1,6 @@
 # Pi-hole v6 na Synology (Container Manager → Project, ścieżka /volume1/docker/pihole).
 # Wpisy DNS są deklaratywne (FTLCONF_dns_hosts) — bez skryptu i API.
-# Adresy: NAS 192.168.1.10, VM K3s 192.168.1.20, laptop 192.168.1.30 → ustaw rezerwacje DHCP w routerze.
+# Adresy: NAS 192.168.10.220, VM K3s 192.168.10.20, laptop 192.168.10.246 → ustaw rezerwacje DHCP w routerze.
 services:
   pihole:
     image: pihole/pihole:2026.11.0
@@ -15,7 +15,7 @@ services:
       FTLCONF_dns_listeningMode: ALL          # wymagane przy sieci bridge
       FTLCONF_dns_upstreams: "1.1.1.1;9.9.9.9"
       # Tablica wpisów w formacie HOSTS ("IP nazwa [nazwa...]"), elementy rozdzielone średnikiem
-      FTLCONF_dns_hosts: "192.168.1.10 nas.home.lan docs.home.lan;192.168.1.20 k3s.home.lan dayplanner-dev.home.lan dayplanner.home.lan vault.home.lan;192.168.1.30 laptop.home.lan grafana.home.lan prometheus.home.lan loki.home.lan"
+      FTLCONF_dns_hosts: "192.168.10.220 nas.home.lan docs.home.lan;192.168.10.20 k3s.home.lan dayplanner-dev.home.lan dayplanner.home.lan vault.home.lan;192.168.10.246 laptop.home.lan grafana.home.lan prometheus.home.lan loki.home.lan"
     volumes:
       - ./etc-pihole:/etc/pihole
     mem_limit: 256m

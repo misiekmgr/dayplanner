@@ -6,7 +6,7 @@ metadata:
   name: dayplanner
   namespace: flux-system
 spec:
-  image: ghcr.io/OWNER/dayplanner
+  image: ghcr.io/misiekmgr/dayplanner
   interval: 2m
 ---
 # dev: najnowszy build z main → tag main-<run_number>-<sha7>

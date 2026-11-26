@@ -1,0 +1,25 @@
+# Values dla chartu grafana/k8s-monitoring (Alloy + kube-state-metrics + logi podów).
+# Metryki i logi trafiają na laptopa (laptop/compose.yaml, profil obs).
+# Struktura zależy od wersji chartu — porównaj z: helm show values grafana/k8s-monitoring
+cluster:
+  name: nas-k3s
+
+destinations:
+  - name: prometheus
+    type: prometheus
+    url: http://laptop.home.lan:9090/api/v1/write
+  - name: loki
+    type: loki
+    url: http://laptop.home.lan:3100/loki/api/v1/push
+
+clusterMetrics:
+  enabled: true
+
+podLogs:
+  enabled: true
+
+alloy-metrics:
+  enabled: true
+
+alloy-logs:
+  enabled: true

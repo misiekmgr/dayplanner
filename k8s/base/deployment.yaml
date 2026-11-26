@@ -28,7 +28,7 @@ spec:
       containers:
         - name: dayplanner
           # Tag ustawia overlay (kustomize images) — w base celowo brak tagu.
-          image: ghcr.io/OWNER/dayplanner
+          image: ghcr.io/misiekmgr/dayplanner
           ports:
             - name: http
               containerPort: 8080

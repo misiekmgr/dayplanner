@@ -1,14 +1,14 @@
 # C:\Users\<user>\.wslconfig — po zmianie: wsl --shutdown
-# Budżet dla laptopa 16 GB: 10 GB dla WSL (Docker + K8s-tools + MCP), 6 GB dla Windows/VS Code/przeglądarki.
+# Budżet dla laptopa 16 GB: 10 GB dla WSL (Docker + narzędzia + MCP), 6 GB dla Windows/VS Code/przeglądarki.
+#
+# Windows 10: WSL działa w trybie NAT. Dostęp z LAN do usług w WSL zapewnia laptop/wsl-portproxy.ps1.
+# Opcje networkingMode=mirrored, dnsTunneling, firewall i autoProxy działają dopiero od Windows 11 22H2
+# (na Windows 10 są ignorowane), dlatego ich tu nie ma.
 [wsl2]
 memory=10GB
 processors=6
 swap=4GB
-# Lustrzana sieć: WSL ma IP laptopa, usługi z WSL są widoczne w LAN (Alloy z NAS → Prometheus/Loki)
-networkingMode=mirrored
-dnsTunneling=true
-firewall=true
-autoProxy=true
+localhostForwarding=true
 
 [experimental]
 autoMemoryReclaim=gradual

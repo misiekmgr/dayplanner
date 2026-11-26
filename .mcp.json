@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "kubernetes": { "command": "mcp-run", "args": ["kubernetes"] },
+    "github": { "command": "mcp-run", "args": ["github"] },
+    "git": { "command": "mcp-run", "args": ["git"] },
+    "vault": { "command": "mcp-run", "args": ["vault"] },
+    "sonarqube": { "command": "mcp-run", "args": ["sonarqube"] },
+    "prometheus": { "command": "mcp-run", "args": ["prometheus"] }
+  }
+}

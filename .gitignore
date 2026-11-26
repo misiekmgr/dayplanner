@@ -1,0 +1,13 @@
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+coverage.xml
+.coverage
+*.tfstate*
+.terraform/
+.env
+.env.*
+!.env.example
+laptop/.env
+laptop/.grafana-admin-password

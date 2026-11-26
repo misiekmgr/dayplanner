@@ -1,0 +1,10 @@
+{
+  "servers": {
+    "kubernetes": { "type": "stdio", "command": "mcp-run", "args": ["kubernetes"] },
+    "github": { "type": "stdio", "command": "mcp-run", "args": ["github"] },
+    "git": { "type": "stdio", "command": "mcp-run", "args": ["git"] },
+    "vault": { "type": "stdio", "command": "mcp-run", "args": ["vault"] },
+    "sonarqube": { "type": "stdio", "command": "mcp-run", "args": ["sonarqube"] },
+    "prometheus": { "type": "stdio", "command": "mcp-run", "args": ["prometheus"] }
+  }
+}
