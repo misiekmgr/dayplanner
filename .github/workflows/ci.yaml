@@ -124,7 +124,7 @@ jobs:
           format: spdx-json
           output-file: sbom.spdx.json
 
-      - uses: sigstore/cosign-installer@v4
+      - uses: sigstore/cosign-installer@v4.1.3 # projekt nie publikuje tagu wersji głównej (v4)
         if: github.event_name == 'push'
 
       - name: Sign image + attest SBOM (keyless, bez kluczy w Secrets)
