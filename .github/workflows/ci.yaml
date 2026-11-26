@@ -73,12 +73,13 @@ jobs:
             type=sha,format=long,enable={{is_default_branch}}
             type=ref,event=pr
 
-      - id: build
+      # 1) build do lokalnego Dockera (bez push) — do rejestru trafia tylko obraz, który przeszedł skan
+      - name: Build (local)
         uses: docker/build-push-action@v7
         with:
           context: .
-          push: ${{ github.event_name == 'push' }}
-          load: ${{ github.event_name != 'push' }}
+          load: true
+          push: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
@@ -87,25 +88,26 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Resolve image reference
-        id: ref
+      - name: Resolve local image tag
+        id: local
         env:
           EVENT: ${{ github.event_name }}
-          DIGEST: ${{ steps.build.outputs.digest }}
           PR: ${{ github.event.number }}
         run: |
           if [ "$EVENT" = "push" ]; then
-            echo "image=${IMAGE}@${DIGEST}" >> "$GITHUB_OUTPUT"
+            echo "image=${IMAGE}:sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
           else
             echo "image=${IMAGE}:pr-${PR}" >> "$GITHUB_OUTPUT"
           fi
 
+      # 2) skan lokalnego obrazu; bramka tylko na HIGH/CRITICAL, które mają dostępną poprawkę
       - name: Vulnerability scan (Grype)
         id: scan
         uses: anchore/scan-action@v7
         with:
-          image: ${{ steps.ref.outputs.image }}
+          image: ${{ steps.local.outputs.image }}
           severity-cutoff: high
+          only-fixed: true
           fail-build: true
           output-format: sarif
 
@@ -115,6 +117,36 @@ jobs:
         with:
           sarif_file: ${{ steps.scan.outputs.sarif }}
           category: grype
+
+      - name: Vulnerability table (job log)
+        if: ${{ !cancelled() && steps.scan.outputs.sarif != '' }}
+        env:
+          SARIF: ${{ steps.scan.outputs.sarif }}
+        run: |
+          jq -r '.runs[0].results[] | [.level, .ruleId, (.message.text | split("\n")[0])] | @tsv' "$SARIF" \
+            | sort -u | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+      # 3) push po zielonym skanie (warstwy z cache gha — bez ponownego budowania)
+      - id: build
+        name: Push
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            COMMIT_SHA=${{ github.sha }}
+            APP_VERSION=main-${{ github.run_number }}
+          cache-from: type=gha
+
+      - name: Resolve pushed image reference
+        id: ref
+        if: github.event_name == 'push'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "image=${IMAGE}@${DIGEST}" >> "$GITHUB_OUTPUT"
 
       - name: SBOM (SPDX)
         if: github.event_name == 'push'

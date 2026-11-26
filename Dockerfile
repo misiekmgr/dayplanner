@@ -4,7 +4,8 @@ WORKDIR /build
 RUN python -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH
 COPY app/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# pip niepotrzebny w runtime (i bywa źródłem CVE) — usuwamy go z venv po instalacji zależności
+RUN pip install --no-cache-dir -r requirements.txt && pip uninstall -y pip
 
 FROM python:3.12-slim
 # Metadane builda wstrzykiwane przez CI (docker/build-push-action build-args).
@@ -15,8 +16,13 @@ ENV COMMIT_SHA=${COMMIT_SHA} \
     PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
-# Numeryczny UID — wymagany, żeby kubelet mógł zweryfikować runAsNonRoot.
-RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
+# Poprawki bezpieczeństwa Debiana nowsze niż obraz bazowy, bez systemowego pip,
+# numeryczny UID — wymagany, żeby kubelet mógł zweryfikować runAsNonRoot.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip uninstall -y pip \
+    && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
 COPY --from=builder /opt/venv /opt/venv
 WORKDIR /app
 COPY app/main.py .
