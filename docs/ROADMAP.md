@@ -302,8 +302,7 @@ cd "$REPO_DIR"
 grep -rl OWNER --exclude-dir=.git --exclude-dir=docs . | xargs sed -i "s/OWNER/$GH_USER/g"
 grep -rn OWNER --exclude-dir=.git --exclude-dir=docs . || echo "OK: OWNER zamieniony"
 
-# [WSL] 2) środowisko Pythona i testy lokalnie
-make venv && . .venv/bin/activate
+# [WSL] 2) testy lokalnie (make sam tworzy .venv przy pierwszym uruchomieniu, aktywacja niepotrzebna)
 make lint test
 
 # [WSL] 3) hooki pre-commit (jeśli poprawią pliki, uruchom drugi raz)
@@ -476,7 +475,6 @@ dayplanner/
 
 ```
 # [WSL] testy, obraz i aplikacja lokalnie
-. .venv/bin/activate
 make lint test
 make run                                  # zostaw uruchomione
 # [WSL] drugi terminal
@@ -1365,7 +1363,7 @@ cd "$REPO_DIR/laptop" && docker compose --profile obs up -d && cd "$REPO_DIR"
 
 # [WSL] nowa zmiana
 git switch main && git pull && git switch -c feature/<nazwa>
-. .venv/bin/activate && make lint test
+make lint test
 git add -A && git commit -m "feat: <opis>"
 git push -u origin HEAD && gh pr create --fill
 gh pr checks --watch && gh pr merge --squash --delete-branch && git switch main && git pull
