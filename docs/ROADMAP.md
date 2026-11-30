@@ -245,6 +245,8 @@ uv tool install pre-commit && uv tool install ansible-core
 mise ls --current && pre-commit --version && ansible --version | head -1
 ```
 
+> Jeśli po instalacji `flux`, `gh` albo `uv` daje „command not found”, sprawdź `mise ls`. Status `missing` oznacza, że dla tego katalogu nie wykonano `mise install`, a `mise trust --show` z wynikiem `untrusted` znaczy, że mise ignoruje `.mise.toml`. Zaufanie jest przypisane do ścieżki, więc po przeniesieniu lub sklonowaniu repo uruchom ponownie `mise trust && mise install`, a potem `exec bash`. Narzędzia zainstalowane wcześniej innymi metodami (`/usr/local/bin/kubectl`, `helm`, `cosign`, `terraform`/`vault` z apt) nie przeszkadzają, bo mise ma pierwszeństwo w PATH.
+
 ### Krok 4 — klucze SSH i Git
 
 ```
