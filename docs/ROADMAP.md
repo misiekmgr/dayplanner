@@ -345,17 +345,35 @@ Ustaw rezerwacje DHCP w routerze. W całym repo przyjęto: NAS `192.168.10.220`,
 Pi-hole idzie pierwszy, bo kolejne kroki używają nazw `*.home.lan`. Wpisy DNS są zdefiniowane deklaratywnie w `FTLCONF_dns_hosts` w `nas/pihole/compose.yaml`, bez skryptu ani API (endpoint `/api/customdns` z v1 nie istnieje w Pi-hole v6).
 
 1. [przeglądarka] DSM → Centrum pakietów → zainstaluj Container Manager (tworzy udział `docker`).
-2. Wgraj pliki i uruchom kontener:
+2. [przeglądarka] DSM → Panel sterowania → Terminal i SNMP → **Włącz usługę SSH** (port 22). Panel sterowania → Użytkownik i grupa → Zaawansowane → **Włącz usługę katalogu domowego użytkownika**. Konto musi należeć do grupy `administrators`.
+3. Logowanie kluczem. DSM nadaje katalogom domowym ACL `drwxrwxrwx+`, a sshd odrzuca klucze z katalogu, do którego może pisać każdy:
 
 ```
-# [WSL] pliki na NAS + hasło w .env (chmod 600), bez zapisywania hasła w historii powłoki
-ssh nas 'mkdir -p /volume1/docker/pihole'
-scp -O nas/pihole/compose.yaml nas:/volume1/docker/pihole/compose.yaml
-read -rsp "Hasło do panelu Pi-hole: " P && echo
-ssh nas "umask 077 && printf 'PIHOLE_PASSWORD=%s\n' '$P' > /volume1/docker/pihole/.env"; unset P
+# [WSL] wpisz login DSM w ~/.ssh/config (Host nas), potem wgraj klucz (pyta o hasło DSM)
+sed -i 's/<uzytkownik-dsm>/TWOJ_LOGIN/' ~/.ssh/config
+cat ~/.ssh/homelab_ed25519.pub | ssh -o PubkeyAuthentication=no nas \
+  'mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 755 ~ && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys && ls -ld ~ ~/.ssh ~/.ssh/authorized_keys'
+# jeśli ~ dalej ma "+" (ACL), usuń ACL z katalogu domowego:
+ssh -t -o PubkeyAuthentication=no nas 'sudo synoacltool -del ~ ; chmod 755 ~ ; ls -ld ~'
+ssh nas whoami     # bez pytania o hasło
+```
 
-# [NAS] start (sudo zapyta o hasło DSM)
-ssh -t nas 'cd /volume1/docker/pihole && sudo docker compose up -d && sudo docker compose ps'
+4. Wgraj pliki i uruchom kontener:
+
+```
+# [WSL] pliki na NAS; katalog na bind mount trzeba utworzyć ręcznie (Docker w DSM go nie zakłada)
+ssh nas 'mkdir -p /volume1/docker/pihole/etc-pihole'
+scp -O nas/pihole/compose.yaml nas:/volume1/docker/pihole/compose.yaml
+
+# [WSL] hasło do .env bez zapisu w historii; /volume1/docker ma ACL rwx dla wszystkich,
+# więc zdejmujemy ACL z .env (wynik ma pokazać -rw------- bez "+"); hasło bez znaku '
+read -rsp "Hasło do panelu Pi-hole: " P; echo
+printf "PIHOLE_PASSWORD='%s'\n" "$P" | ssh nas 'cd /volume1/docker/pihole && umask 077 && cat > .env && synoacltool -del .env >/dev/null 2>&1; chmod 600 .env; ls -l .env'
+unset P
+
+# [NAS] start (sudo zapyta o hasło DSM). sudo w DSM nie ma /usr/local/bin w PATH,
+# a Container Manager dostarcza osobne docker-compose (bez wtyczki "docker compose")
+ssh -t nas 'cd /volume1/docker/pihole && sudo /usr/local/bin/docker-compose up -d && sudo /usr/local/bin/docker ps --filter name=pihole'
 ```
 
 Jeśli start kończy się błędem „port 53 already in use”, sprawdź, co zajmuje port: `ssh -t nas 'sudo netstat -tulpn | grep :53'` (zwykle pakiet DNS Server w DSM, który trzeba wyłączyć).
@@ -367,7 +385,7 @@ dig +short @$NAS_IP grafana.home.lan           # 192.168.10.246
 dig +short @$NAS_IP github.com                 # publiczny adres (upstream działa)
 ```
 
-3. [przeglądarka] Router → DHCP → serwer DNS: `192.168.10.220`. Odnów dzierżawę na laptopie:
+5. [przeglądarka] Router → DHCP → serwer DNS: `192.168.10.220`. Odnów dzierżawę na laptopie:
 
 ```
 # [PowerShell admin]

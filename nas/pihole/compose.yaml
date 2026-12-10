@@ -1,19 +1,26 @@
 # Pi-hole v6 na Synology (Container Manager → Project, ścieżka /volume1/docker/pihole).
 # Wpisy DNS są deklaratywne (FTLCONF_dns_hosts) — bez skryptu i API.
 # Adresy: NAS 192.168.10.220, VM K3s 192.168.10.20, laptop 192.168.10.246 → ustaw rezerwacje DHCP w routerze.
+#
+# Sieć hosta, nie bridge: w bridge na Synology wszystkie zapytania przychodzą z bramy Dockera
+# (172.x.0.1), więc limit 1000 zapytań/min (dns.rateLimit) liczy się dla całej sieci naraz
+# i Pi-hole zaczyna odrzucać DNS. W trybie host widzi prawdziwe IP klientów.
 services:
   pihole:
     image: pihole/pihole:2026.11.0
     container_name: pihole
-    ports:
-      - "53:53/tcp"
-      - "53:53/udp"
-      - "8053:80/tcp"     # UI: http://nas.home.lan:8053/admin (80/443 zajmuje DSM)
+    network_mode: host
     environment:
       TZ: Europe/Warsaw
       FTLCONF_webserver_api_password: ${PIHOLE_PASSWORD:?ustaw PIHOLE_PASSWORD w pliku .env obok (chmod 600)}
-      FTLCONF_dns_listeningMode: ALL          # wymagane przy sieci bridge
+      # UI: http://nas.home.lan:8053/admin — porty 80/443 zajmuje DSM ("o" = opcjonalny, bez błędu przy IPv6)
+      FTLCONF_webserver_port: "8053o,[::]:8053o"
+      FTLCONF_dns_listeningMode: LOCAL        # tylko klienci z sieci lokalnej
       FTLCONF_dns_upstreams: "1.1.1.1;9.9.9.9"
+      # NTP (udp/123) obsługuje już DSM; synchronizacja czasu w kontenerze i tak nie ma CAP_SYS_TIME
+      FTLCONF_ntp_ipv4_active: "false"
+      FTLCONF_ntp_ipv6_active: "false"
+      FTLCONF_ntp_sync_active: "false"
       # Tablica wpisów w formacie HOSTS ("IP nazwa [nazwa...]"), elementy rozdzielone średnikiem
       FTLCONF_dns_hosts: "192.168.10.220 nas.home.lan docs.home.lan;192.168.10.20 k3s.home.lan dayplanner-dev.home.lan dayplanner.home.lan vault.home.lan;192.168.10.246 laptop.home.lan grafana.home.lan prometheus.home.lan loki.home.lan"
     volumes:
