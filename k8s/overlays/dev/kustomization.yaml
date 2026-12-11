@@ -10,7 +10,7 @@ configMapGenerator:
 images:
   - name: ghcr.io/misiekmgr/dayplanner
     # Tag aktualizuje Flux (image automation) po każdym buildzie na main.
-    newTag: main-0-0000000 # {"$imagepolicy": "flux-system:dayplanner-dev:tag"}
+    newTag: main-8-f1d6c54 # {"$imagepolicy": "flux-system:dayplanner-dev:tag"}
 patches:
   - target:
       kind: Ingress
