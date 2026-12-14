@@ -35,6 +35,8 @@ spec:
           envFrom:
             - configMapRef:
                 name: dayplanner-config   # generowany w overlayu (ENVIRONMENT)
+            - secretRef:
+                name: dayplanner-secrets   # z Vault przez ESO (overlay: external-secret.yaml)
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

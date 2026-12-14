@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: prod
 resources:
   - ../../base
+  - external-secret.yaml
 configMapGenerator:
   - name: dayplanner-config
     literals:

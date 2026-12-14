@@ -11,5 +11,7 @@ spec:
     kind: GitRepository
     name: flux-system
   path: ./k8s/overlays/dev
+  dependsOn:
+    - name: platform-config   # CRD ExternalSecret i ClusterSecretStore z Fazy 3
   prune: true
   wait: true          # Flux czeka na Ready (readiness probe) — nieudany rollout = Kustomization NotReady
