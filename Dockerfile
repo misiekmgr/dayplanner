@@ -7,7 +7,8 @@ COPY app/requirements.txt .
 # pip niepotrzebny w runtime (i bywa źródłem CVE) — usuwamy go z venv po instalacji zależności
 RUN pip install --no-cache-dir -r requirements.txt && pip uninstall -y pip
 
-FROM python:3.12.0-slim   # TEST: stara baza z poprawionymi CVE HIGH — nie mergować
+# TEST: stara baza z poprawionymi CVE HIGH — nie mergować
+FROM python:3.12.0-slim
 # Metadane builda wstrzykiwane przez CI (docker/build-push-action build-args).
 ARG COMMIT_SHA=unknown
 ARG APP_VERSION=dev
