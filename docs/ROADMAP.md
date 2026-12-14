@@ -560,6 +560,11 @@ flux get kustomizations                    # flux-system, dayplanner-dev
 
 Flux zaczyna stosować `clusters/nas/kustomization.yaml`: namespaces, `dayplanner-dev` i image automation.
 
+Czego się spodziewać zaraz po bootstrapie:
+- Dwa commity bootstrapu („Add Flux … manifests”) nie mają `[skip ci]`, więc CI zbuduje z nich obrazy `main-<run>-<sha7>`. Flux od razu wdroży najnowszy i sam zrobi commit `chore(deploy): update images [skip ci]`. To normalne.
+- `imagepolicy/dayplanner-prod` ma stan `False` z komunikatem „version list argument cannot be empty”, dopóki nie istnieje żaden tag `vX.Y.Z` (Faza 4).
+- Jeśli `mise upgrade flux2` zgłasza „ignored by minimum_release_age”, mise celowo czeka 24 h z instalacją świeżego wydania. Wersja o jedną poprawkę starsza przechodzi `flux check --pre`.
+
 ### Krok 5 — ruleset dla main
 
 Zasady:
