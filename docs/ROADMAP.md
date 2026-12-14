@@ -675,6 +675,8 @@ kubectl -n security get pod vault-0         # 1/1 Running
 
 Przenieś `unseal_keys_b64[0]` i `root_token` z `~/vault-init.json` do menedżera haseł. Plik usuń dopiero po kroku 2 (`shred -u ~/vault-init.json`).
 
+> **Vault 2.x: klucz unseal nie wystarczy do odzyskania dostępu.** Od wersji 2.0.0 (CVE-2026-5807) `sys/generate-root` wymaga ważnego tokenu. Po utracie wszystkich tokenów trzeba tymczasowo zmienić konfigurację serwera (procedura niżej, „Odzyskiwanie root tokenu”). Dlatego root token zostaje ważny i leży w menedżerze haseł obok klucza unseal.
+
 CLI z laptopa przez port-forward (drugi terminal, zostaw uruchomiony na czas pracy):
 
 ```
@@ -684,6 +686,7 @@ kubectl -n security port-forward svc/vault 8200:8200
 # [WSL] terminal 1
 export VAULT_ADDR=http://127.0.0.1:8200
 export VAULT_TOKEN=$(jq -r .root_token ~/vault-init.json)
+# po usunięciu pliku: read -rsp "Vault token: " VAULT_TOKEN && echo && export VAULT_TOKEN
 vault status                               # Sealed: false
 ```
 
@@ -698,12 +701,25 @@ kubectl -n security exec -it vault-0 -- vault operator unseal
 
 ### Krok 2 — sekrety i polityki
 
-```
-# [WSL] (port-forward działa, VAULT_ADDR i VAULT_TOKEN ustawione w kroku 1)
-vault secrets enable -path=kv kv-v2
-read -rsp "Groq API key (dev): " K && echo && vault kv put kv/dayplanner/dev groq_api_key="$K"; unset K
-read -rsp "Groq API key (prod): " K && echo && vault kv put kv/dayplanner/prod groq_api_key="$K"; unset K
+> **Nie wklejaj wierszy z `read` razem z innymi poleceniami.** `read` czyta z terminala, więc zabiera kolejne wklejone wiersze jako wpisywaną wartość. Do Vault trafia wtedy tekst polecenia zamiast klucza, a pozostałe polecenia wykonują się bez kontroli. Każdy blok poniżej wklejaj osobno, a wiersze z `read` pojedynczo.
 
+```
+# [WSL] 1) silnik kv (port-forward działa, VAULT_ADDR i VAULT_TOKEN ustawione w kroku 1)
+vault secrets enable -path=kv kv-v2
+```
+
+```
+# [WSL] 2) klucz dev — wklej sam ten wiersz, potem wpisz klucz
+read -rsp "Groq API key (dev): " K && echo && vault kv put kv/dayplanner/dev groq_api_key="$K"; unset K
+```
+
+```
+# [WSL] 3) klucz prod — wklej sam ten wiersz, potem wpisz klucz
+read -rsp "Groq API key (prod): " K && echo && vault kv put kv/dayplanner/prod groq_api_key="$K"; unset K
+```
+
+```
+# [WSL] 4) polityki i auth kubernetes (bez read, można wkleić w całości)
 vault policy write eso-dayplanner - <<'EOF'
 path "kv/data/dayplanner/*" { capabilities = ["read"] }
 EOF
@@ -721,22 +737,65 @@ vault write auth/kubernetes/role/eso \
   policies=eso-dayplanner ttl=1h
 
 kubectl get clustersecretstore vault        # STATUS Valid, READY True (odświeżenie do ~1 min)
-
-# [WSL] token dla MCP prosto do ~/.config/mcp/env (plik tworzy tools/mcp/install.sh)
-MCP_TOKEN=$(vault token create -policy=mcp-readonly -period=720h -display-name=mcp -field=token)
-sed -i "s|^VAULT_TOKEN=.*|VAULT_TOKEN=$MCP_TOKEN|" ~/.config/mcp/env; unset MCP_TOKEN
-
-# [WSL] token administracyjny zamiast roota, potem unieważnienie roota
-vault policy write admin - <<'EOF'
-path "*" { capabilities = ["create", "read", "update", "delete", "list", "sudo"] }
-EOF
-vault token create -policy=admin -period=168h -display-name=admin -field=token   # zapisz w menedżerze haseł
-vault token revoke "$(jq -r .root_token ~/vault-init.json)"
-shred -u ~/vault-init.json
-export VAULT_TOKEN=<token-admin>
 ```
 
-Polityka `mcp-readonly` pozwala Claude'owi listować ścieżki bez odczytu wartości. Serwer MCP Vault łączy się przez `VAULT_ADDR=http://127.0.0.1:8200`, więc działa tylko przy uruchomionym port-forward. Nowy root token wygenerujesz w razie potrzeby kluczem unseal (`vault operator generate-root`).
+```
+# [WSL] 5) token dla MCP prosto do ~/.config/mcp/env (plik tworzy tools/mcp/install.sh)
+MCP_TOKEN=$(vault token create -policy=mcp-readonly -period=720h -display-name=mcp -field=token)
+sed -i "s|^VAULT_TOKEN=.*|VAULT_TOKEN=$MCP_TOKEN|" ~/.config/mcp/env; unset MCP_TOKEN
+```
+
+```
+# [WSL] 6) dopiero gdy klucz unseal i root token są w menedżerze haseł
+shred -u ~/vault-init.json
+```
+
+Root token zostaje ważny. Unieważnienie go w Vault 2.x odcina dostęp, jeśli nie ma innego tokenu z uprawnieniami `sudo` (patrz niżej). Polityka `mcp-readonly` pozwala Claude'owi listować ścieżki bez odczytu wartości. Serwer MCP Vault łączy się przez `VAULT_ADDR=http://127.0.0.1:8200`, więc działa tylko przy uruchomionym port-forward.
+
+#### Odzyskiwanie root tokenu (Vault 2.x)
+
+Gdy żaden token nie działa (`permission denied` / `invalid token`), a masz klucz unseal. Vault 2.x odpowiada 403 na `generate-root` bez tokenu, więc na czas operacji włączasz opcję `enable_unauthenticated_access`. Vault czyta kopię konfiguracji z `/tmp/storageconfig.hcl` w podzie i przeładowuje ją po SIGHUP, więc nie trzeba restartu (Vault się nie zapieczętowuje), a repo, ConfigMap i Flux zostają bez zmian. Restart poda i tak przywraca konfigurację domyślną.
+
+```
+# [WSL] 0) port-forward działa w drugim terminalu; nieważny token w zmiennej też daje 403
+unset VAULT_TOKEN
+export VAULT_ADDR=http://127.0.0.1:8200
+
+# [WSL] 1) tymczasowo zezwól na generate-root bez tokenu
+#    printf z \n na początku: plik nie kończy się nową linią, a sklejony wiersz psuje przeładowanie
+kubectl -n security exec vault-0 -- sh -c '
+f=/tmp/storageconfig.hcl
+sed -i -e "s/^disable_mlock = true.*/disable_mlock = true/" -e "/^enable_unauthenticated_access/d" $f
+printf "\nenable_unauthenticated_access = [\"generate-root\"]\n" >> $f
+kill -HUP $(pgrep -x vault)'
+kubectl -n security logs vault-0 --tail=2     # bez "could not reload config"
+curl -s -o /dev/null -w 'HTTP %{http_code}\n' $VAULT_ADDR/v1/sys/generate-root/attempt   # HTTP 200
+```
+
+```
+# [WSL] 2) nowy root token (klucz unseal wklejasz z menedżera haseł)
+read -rsp "Unseal key: " U && echo
+```
+
+```
+# [WSL] 3) generowanie (po kroku 2, osobnym wklejeniem)
+vault operator generate-root -cancel 2>/dev/null
+INIT=$(vault operator generate-root -init -format=json)
+NONCE=$(jq -r .nonce <<<"$INIT"); OTP=$(jq -r .otp <<<"$INIT")
+ENC=$(vault operator generate-root -nonce="$NONCE" -format=json "$U" | jq -r .encoded_token)
+export VAULT_TOKEN=$(vault operator generate-root -decode="$ENC" -otp="$OTP")
+unset U INIT NONCE OTP ENC
+vault token lookup | grep policies          # [root]
+echo "$VAULT_TOKEN"                         # zapisz w menedżerze haseł
+```
+
+```
+# [WSL] 4) przywróć domyślne zabezpieczenie
+kubectl -n security exec vault-0 -- sh -c 'sed -i "/^enable_unauthenticated_access/d" /tmp/storageconfig.hcl && kill -HUP $(pgrep -x vault)'
+curl -s -o /dev/null -w 'HTTP %{http_code}\n' $VAULT_ADDR/v1/sys/generate-root/attempt   # HTTP 403
+```
+
+Bez klucza unseal odzyskanie dostępu nie jest możliwe.
 
 ### Krok 3 — sekret w aplikacji (ExternalSecret)
 
