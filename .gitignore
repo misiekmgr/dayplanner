@@ -11,3 +11,4 @@ coverage.xml
 !.env.example
 laptop/.env
 laptop/.grafana-admin-password
+vault-init.json
