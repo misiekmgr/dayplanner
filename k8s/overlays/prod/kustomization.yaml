@@ -11,7 +11,7 @@ configMapGenerator:
 images:
   - name: ghcr.io/misiekmgr/dayplanner
     # Tag aktualizuje Flux po wydaniu wersji (git tag vX.Y.Z → workflow release.yaml).
-    newTag: v0.0.0 # {"$imagepolicy": "flux-system:dayplanner-prod:tag"}
+    newTag: v0.1.0 # {"$imagepolicy": "flux-system:dayplanner-prod:tag"}
 patches:
   - target:
       kind: Ingress
