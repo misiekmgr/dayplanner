@@ -695,9 +695,23 @@ UI jest pod http://127.0.0.1:8200/ui, dopóki działa port-forward.
 Po restarcie poda (aktualizacja chartu, restart VM) Vault jest zapieczętowany i trzeba ponowić `unseal`. To świadomy kompromis w homelabie, bo auto-unseal wymaga KMS. Do tego czasu ESO nie odświeża sekretów, ale istniejące Secrety w K8s działają dalej.
 
 ```
-# [WSL] po restarcie (klucz wklejasz z menedżera haseł)
+# [WSL] 1) odpieczętowanie (klucz wklejasz z menedżera haseł)
 kubectl -n security exec -it vault-0 -- vault operator unseal
+
+# [WSL] 2) ESO ponawia logowanie coraz rzadziej (podczas sealed dostawał 503), więc wymuś walidację
+kubectl annotate clustersecretstore vault force-sync=$(date +%s) --overwrite
+kubectl get clustersecretstore vault        # STATUS Valid, READY True
+
+# [WSL] 3) terminal 2: port-forward kończy się razem ze starym podem — uruchom ponownie
+kubectl -n security port-forward svc/vault 8200:8200
+
+# [WSL] 4) terminal 1: logowanie (root token z menedżera haseł)
+export VAULT_ADDR=http://127.0.0.1:8200
+read -rsp "Vault token: " VAULT_TOKEN && echo && export VAULT_TOKEN
+vault token lookup | grep policies          # [root]
 ```
+
+Klucz unseal i token to dwie niezależne rzeczy. Klucz odszyfrowuje dane Vault po restarcie i nikogo nie loguje. Token loguje i określa uprawnienia, ale nie otworzy zapieczętowanego Vault. Restart poda niczego nie unieważnia, a `shred` usuwa tylko plik, nie klucz ani token. Wyciek któregoś z nich naprawia rotacja: `vault operator rekey` (nowy klucz unseal) albo `vault token create -policy=root`, a potem `vault token revoke` starego tokenu.
 
 ### Krok 2 — sekrety i polityki
 
@@ -885,7 +899,7 @@ W klastrze podpis weryfikuje Kyverno (`k8s/policies/verify-image-signature.yaml`
 
 ### Weryfikacja fazy 3
 
-- [ ] Restart Vault nie gubi danych: `kubectl -n security delete pod vault-0`, potem `kubectl -n security exec -it vault-0 -- vault operator unseal` i `vault kv get kv/dayplanner/dev`
+- [ ] Restart Vault nie gubi danych: `kubectl -n security delete pod vault-0`, potem `kubectl -n security exec -it vault-0 -- vault operator unseal`, `force-sync` ClusterSecretStore, nowy port-forward i `vault kv metadata get kv/dayplanner/dev`
 - [ ] `kubectl -n dev get secret dayplanner-secrets` istnieje, a ExternalSecret ma status SecretSynced
 - [ ] Obraz z celową podatnością (np. stara wersja bazowa) blokuje build
 - [ ] `cosign verify` przechodzi, a SBOM jest widoczny jako atestacja (`cosign download attestation`)
@@ -1456,6 +1470,7 @@ gh run list --workflow Release --limit 1          # zatwierdź: komenda z Fazy 4
 
 # [WSL] po restarcie NAS/VM
 kubectl get nodes && kubectl -n security exec -it vault-0 -- vault operator unseal
+kubectl annotate clustersecretstore vault force-sync=$(date +%s) --overwrite
 flux reconcile kustomization flux-system --with-source
 
 # [WSL] koniec dnia: zwolnij RAM laptopa
