@@ -163,9 +163,22 @@ jobs:
         if: github.event_name == 'push'
         env:
           REF: ${{ steps.ref.outputs.image }}
+        # Ponawianie: publiczny Sigstore (Rekor/Fulcio) bywa chwilowo niedostępny (np. HTTP 500
+        # z transparency log), a bez podpisu Kyverno nie wpuści obrazu. Ponowny podpis jest
+        # bezpieczny: najwyżej dokłada drugi, równie ważny podpis tego samego digestu.
         run: |
-          cosign sign --yes "$REF"
-          cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$REF"
+          retry() {
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              [ "$attempt" -lt 3 ] || break
+              echo "::warning::'$1 $2' nie powiodło się (próba $attempt/3), ponawiam za $((attempt * 30)) s"
+              sleep $((attempt * 30))
+            done
+            echo "::error::'$1 $2' nie powiodło się po 3 próbach"
+            return 1
+          }
+          retry cosign sign --yes "$REF"
+          retry cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$REF"
 
       - name: Summary
         if: github.event_name == 'push'
