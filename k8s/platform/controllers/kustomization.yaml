@@ -1,0 +1,9 @@
+# Kontrolery platformy instalowane przez Flux (helm-controller) — stan w Gicie, nie `helm install`.
+# Wersje chartów aktualizuje Renovate (manager flux, patrz renovate.json).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespaces.yaml
+  - sources.yaml
+  - vault.yaml
+  - external-secrets.yaml

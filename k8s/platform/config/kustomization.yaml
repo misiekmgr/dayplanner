@@ -1,0 +1,5 @@
+# Konfiguracja platformy wymagająca CRD z controllers/ (Flux: dependsOn platform-controllers).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - cluster-secret-store.yaml
