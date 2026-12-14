@@ -448,7 +448,7 @@ bash nas/k3s-vm/make-mcp-kubeconfig.sh        # → ~/.kube/mcp-readonly.yaml, n
 | Nazwa | IP | Usługa |
 |---|---|---|
 | nas.home.lan, docs.home.lan | 192.168.10.220 | DSM, (Outline) |
-| k3s.home.lan, vault.home.lan | 192.168.10.20 | API K3s, Vault (Traefik) |
+| k3s.home.lan | 192.168.10.20 | API K3s (Vault: port-forward, bez nazwy DNS) |
 | dayplanner-dev.home.lan, dayplanner.home.lan | 192.168.10.20 | aplikacja dev / prod (Traefik, port 80) |
 | laptop.home.lan, grafana / prometheus / loki.home.lan | 192.168.10.246 | usługi na laptopie |
 
@@ -643,45 +643,63 @@ kubectl -n dev get events --sort-by=.lastTimestamp | tail
 
 Żaden sekret nie leży w repo ani w zmiennych CI. Obrazy są skanowane, mają SBOM i podpis weryfikowalny w klastrze.
 
-### Krok 1 — Vault (standalone, dane na PVC)
+### Krok 1 — Vault i ESO instaluje Flux
+
+Vault i External Secrets Operator to HelmRelease w repo, a nie `helm install`. Dzięki temu cały stan klastra jest w Gicie, Flux pilnuje wersji, a Renovate proponuje aktualizacje chartów.
+
+| Plik | Co robi |
+|---|---|
+| `k8s/platform/controllers/` | namespace'y `security` i `external-secrets`, HelmRepository, HelmRelease `vault` (standalone, PVC 1 Gi, bez Ingressa) i `external-secrets` (z CRD) |
+| `k8s/platform/config/cluster-secret-store.yaml` | ClusterSecretStore `vault` (auth kubernetes, rola `eso`) |
+| `clusters/nas/platform.yaml` | Kustomizations `platform-controllers` → `platform-config` (`dependsOn`) |
+
+Vault nie ma Ingressa. Z laptopa łączysz się przez `kubectl port-forward`, więc tokeny nie idą otwartym HTTP przez LAN.
+
+```
+# [WSL] po merge PR z platformą
+flux reconcile kustomization flux-system --with-source
+flux get kustomizations                     # platform-controllers True, platform-config True
+flux get helmreleases -A                    # vault, external-secrets: Ready True
+kubectl -n security get pods                # vault-0 0/1 Running — zapieczętowany, to normalne
+kubectl -n external-secrets get pods        # 3 pody Running
+```
+
+Inicjalizacja (jednorazowo) i odpieczętowanie. Klucz i root token trafiają do pliku tylko dla Ciebie (`umask 077`):
 
 ```
 # [WSL]
-helm repo add hashicorp https://helm.releases.hashicorp.com && helm repo update
-helm install vault hashicorp/vault -n security --create-namespace \
-  --set injector.enabled=false \
-  --set server.dataStorage.size=1Gi \
-  --set server.resources.requests.memory=128Mi \
-  --set server.resources.limits.memory=256Mi \
-  --set server.ingress.enabled=true \
-  --set server.ingress.ingressClassName=traefik \
-  --set 'server.ingress.hosts[0].host=vault.home.lan'
-
-
-# [WSL] inicjalizacja (jednorazowo) i odpieczętowanie
-kubectl -n security wait --for=jsonpath='{.status.phase}'=Running pod/vault-0 --timeout=180s
 (umask 077; kubectl -n security exec vault-0 -- vault operator init -key-shares=1 -key-threshold=1 -format=json > ~/vault-init.json)
 kubectl -n security exec vault-0 -- vault operator unseal "$(jq -r '.unseal_keys_b64[0]' ~/vault-init.json)"
-
-# [WSL] CLI z laptopa przez Traefik
-export VAULT_ADDR=http://vault.home.lan
-export VAULT_TOKEN=$(jq -r .root_token ~/vault-init.json)
-vault status                               # Sealed: false
+kubectl -n security get pod vault-0         # 1/1 Running
 ```
 
 Przenieś `unseal_keys_b64[0]` i `root_token` z `~/vault-init.json` do menedżera haseł. Plik usuń dopiero po kroku 2 (`shred -u ~/vault-init.json`).
 
-Po restarcie poda Vault jest zapieczętowany, więc trzeba ponowić `unseal`. To świadomy kompromis w homelabie, bo auto-unseal wymaga KMS. Komenda po restarcie (klucz wklejasz z menedżera haseł):
+CLI z laptopa przez port-forward (drugi terminal, zostaw uruchomiony na czas pracy):
 
 ```
-# [WSL]
+# [WSL] terminal 2
+kubectl -n security port-forward svc/vault 8200:8200
+
+# [WSL] terminal 1
+export VAULT_ADDR=http://127.0.0.1:8200
+export VAULT_TOKEN=$(jq -r .root_token ~/vault-init.json)
+vault status                               # Sealed: false
+```
+
+UI jest pod http://127.0.0.1:8200/ui, dopóki działa port-forward.
+
+Po restarcie poda (aktualizacja chartu, restart VM) Vault jest zapieczętowany i trzeba ponowić `unseal`. To świadomy kompromis w homelabie, bo auto-unseal wymaga KMS. Do tego czasu ESO nie odświeża sekretów, ale istniejące Secrety w K8s działają dalej.
+
+```
+# [WSL] po restarcie (klucz wklejasz z menedżera haseł)
 kubectl -n security exec -it vault-0 -- vault operator unseal
 ```
 
 ### Krok 2 — sekrety i polityki
 
 ```
-# [WSL] (VAULT_ADDR i VAULT_TOKEN ustawione w kroku 1)
+# [WSL] (port-forward działa, VAULT_ADDR i VAULT_TOKEN ustawione w kroku 1)
 vault secrets enable -path=kv kv-v2
 read -rsp "Groq API key (dev): " K && echo && vault kv put kv/dayplanner/dev groq_api_key="$K"; unset K
 read -rsp "Groq API key (prod): " K && echo && vault kv put kv/dayplanner/prod groq_api_key="$K"; unset K
@@ -693,6 +711,8 @@ vault policy write mcp-readonly - <<'EOF'
 path "kv/metadata/*" { capabilities = ["list"] }
 EOF
 
+# Vault działa w klastrze, więc do weryfikacji tokenów ESO używa własnego ServiceAccount
+# (chart nadaje mu rolę system:auth-delegator)
 vault auth enable kubernetes
 vault write auth/kubernetes/config kubernetes_host=https://kubernetes.default.svc
 vault write auth/kubernetes/role/eso \
@@ -700,6 +720,7 @@ vault write auth/kubernetes/role/eso \
   bound_service_account_namespaces=external-secrets \
   policies=eso-dayplanner ttl=1h
 
+kubectl get clustersecretstore vault        # STATUS Valid, READY True (odświeżenie do ~1 min)
 
 # [WSL] token dla MCP prosto do ~/.config/mcp/env (plik tworzy tools/mcp/install.sh)
 MCP_TOKEN=$(vault token create -policy=mcp-readonly -period=720h -display-name=mcp -field=token)
@@ -715,44 +736,15 @@ shred -u ~/vault-init.json
 export VAULT_TOKEN=<token-admin>
 ```
 
-Polityka `mcp-readonly` pozwala Claude'owi listować ścieżki bez odczytu wartości. Nowy root token wygenerujesz w razie potrzeby kluczem unseal (`vault operator generate-root`).
+Polityka `mcp-readonly` pozwala Claude'owi listować ścieżki bez odczytu wartości. Serwer MCP Vault łączy się przez `VAULT_ADDR=http://127.0.0.1:8200`, więc działa tylko przy uruchomionym port-forward. Nowy root token wygenerujesz w razie potrzeby kluczem unseal (`vault operator generate-root`).
 
-### Krok 3 — External Secrets Operator (Kubernetes auth, bez statycznego tokenu)
+### Krok 3 — sekret w aplikacji (ExternalSecret)
 
-```
-# [WSL]
-helm repo add external-secrets https://charts.external-secrets.io && helm repo update
-helm install external-secrets external-secrets/external-secrets -n external-secrets --create-namespace --wait
-```
-
-ClusterSecretStore ma `path: kv`, więc `remoteRef.key` to `dayplanner/<env>` bez prefiksu (w v1 prefiks się dublował).
+ClusterSecretStore ma `path: kv`, więc `remoteRef.key` to `dayplanner/<env>` bez prefiksu (w v1 prefiks się dublował). Ten krok idzie osobnym PR-em dopiero wtedy, gdy ClusterSecretStore jest Ready. Inaczej pod nie wystartuje, bo czeka na Secret.
 
 ```
-# [WSL] 1) ClusterSecretStore (zasób platformy, poza overlayami aplikacji)
-mkdir -p k8s/platform
-cat > k8s/platform/cluster-secret-store.yaml <<'EOF'
-apiVersion: external-secrets.io/v1
-kind: ClusterSecretStore
-metadata:
-  name: vault
-spec:
-  provider:
-    vault:
-      server: http://vault.security.svc.cluster.local:8200
-      path: kv
-      version: v2
-      auth:
-        kubernetes:
-          mountPath: kubernetes
-          role: eso
-          serviceAccountRef:
-            name: external-secrets
-            namespace: external-secrets
-EOF
-kubectl apply -f k8s/platform/cluster-secret-store.yaml
-kubectl get clustersecretstore vault        # STATUS Valid, READY True
-
-# [WSL] 2) ExternalSecret w każdym overlayu
+# [WSL] 1) ExternalSecret w każdym overlayu
+git switch main && git pull && git switch -c feat/app-secrets
 for env in dev prod; do
 cat > k8s/overlays/$env/external-secret.yaml <<EOF
 apiVersion: external-secrets.io/v1
@@ -775,13 +767,15 @@ EOF
 (cd k8s/overlays/$env && kustomize edit add resource external-secret.yaml)
 done
 
-# [WSL] 3) sekret jako zmienne środowiskowe w Deployment
+# [WSL] 2) sekret jako zmienne środowiskowe w Deployment
 perl -0pi -e 's/(name: dayplanner-config[^\n]*\n)/$1            - secretRef:\n                name: dayplanner-secrets\n/' k8s/base/deployment.yaml
 make k8s-render | grep -A4 envFrom
 
+# [WSL] 3) Kustomization dev ma czekać na platformę (CRD ExternalSecret)
+#    w clusters/nas/dayplanner-dev.yaml dopisz w spec:  dependsOn: [{name: platform-config}]
+
 # [WSL] 4) PR → merge → Flux
-git switch -c feat/vault-secrets
-git add k8s && git commit -m "feat: load app secrets from Vault via ESO"
+git add k8s clusters && git commit -m "feat: load app secrets from Vault via ESO"
 git push -u origin HEAD && gh pr create --fill && gh pr checks --watch
 gh pr merge --squash --delete-branch && git switch main && git pull
 flux reconcile kustomization dayplanner-dev --with-source
@@ -1131,7 +1125,7 @@ EOF
 
 # [WSL] 2) init + import istniejących zasobów
 export GITHUB_TOKEN=$(gh auth token) TF_VAR_github_owner=$GH_USER
-export VAULT_ADDR=http://vault.home.lan VAULT_TOKEN=<token-admin>
+export VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=<token-admin>   # port-forward jak w Fazie 3
 terraform init
 terraform import github_repository.dayplanner dayplanner
 terraform import github_repository_environment.prod dayplanner:prod

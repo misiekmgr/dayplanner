@@ -36,7 +36,7 @@ SHEETS = [
              "Jedno repozytorium", "Historia, diff, branche, blame",
              "v1: pakiet npm @modelcontextprotocol/server-git NIE ISTNIEJE (serwer jest w Pythonie)"],
             ["vault", "… mcp-run vault", "hashicorp/vault-mcp-server (oficjalny, binarka)",
-             "VAULT_ADDR=http://vault.home.lan; VAULT_TOKEN (polityka mcp-readonly)",
+             "VAULT_ADDR=http://127.0.0.1:8200 (kubectl port-forward); VAULT_TOKEN (polityka mcp-readonly)",
              "Polityka: path \"kv/metadata/*\" { capabilities = [\"list\"] } — serwer ma narzędzia zapisu, blokuje je polityka",
              "Listowanie ścieżek sekretów, bez odczytu wartości",
              "v1: @tychota/mcp-server-vault NIE ISTNIEJE; niespójność „odczyt wartości” vs „nie wartości”"],

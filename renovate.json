@@ -2,6 +2,7 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", ":semanticCommits", "helpers:pinGitHubActionDigests"],
   "pre-commit": { "enabled": true },
+  "flux": { "managerFilePatterns": ["/^k8s/platform/.+\\.ya?ml$/", "/^clusters/.+\\.ya?ml$/"] },
   "ignorePaths": ["k8s/overlays/**"],
   "packageRules": [
     {

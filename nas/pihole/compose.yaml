@@ -22,7 +22,7 @@ services:
       FTLCONF_ntp_ipv6_active: "false"
       FTLCONF_ntp_sync_active: "false"
       # Tablica wpisów w formacie HOSTS ("IP nazwa [nazwa...]"), elementy rozdzielone średnikiem
-      FTLCONF_dns_hosts: "192.168.10.220 nas.home.lan docs.home.lan;192.168.10.20 k3s.home.lan dayplanner-dev.home.lan dayplanner.home.lan vault.home.lan;192.168.10.246 laptop.home.lan grafana.home.lan prometheus.home.lan loki.home.lan"
+      FTLCONF_dns_hosts: "192.168.10.220 nas.home.lan docs.home.lan;192.168.10.20 k3s.home.lan dayplanner-dev.home.lan dayplanner.home.lan;192.168.10.246 laptop.home.lan grafana.home.lan prometheus.home.lan loki.home.lan"
     volumes:
       - ./etc-pihole:/etc/pihole
     mem_limit: 256m

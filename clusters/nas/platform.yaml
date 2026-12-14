@@ -1,0 +1,37 @@
+# Platforma w dwóch krokach: najpierw kontrolery (HelmRelease Vault i ESO, w tym CRD),
+# potem zasoby korzystające z tych CRD (ClusterSecretStore).
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: platform-controllers
+  namespace: flux-system
+spec:
+  interval: 30m
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./k8s/platform/controllers
+  prune: true
+  wait: true          # czeka na Ready HelmRelease (CRD ESO zainstalowane)
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: platform-config
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: platform-controllers
+  interval: 30m
+  retryInterval: 1m
+  timeout: 2m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./k8s/platform/config
+  prune: true
+  # Bez wait: ClusterSecretStore jest Ready dopiero po inicjalizacji i konfiguracji Vault,
+  # a to krok ręczny. Stan sprawdzasz: kubectl get clustersecretstore vault
+  wait: false
