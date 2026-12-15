@@ -1,33 +1,33 @@
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+# runAsNonRoot: true dla każdego kontenera (wartość z kontenera nadpisuje tę z poda).
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
 metadata:
   name: require-run-as-non-root
 spec:
-  background: true
-  rules:
-    - name: run-as-non-root
-      match:
-        any:
-          - resources:
-              kinds: [Pod]
-              namespaces: [dev, prod]
-      validate:
-        failureAction: Enforce
-        message: "Pody muszą mieć runAsNonRoot: true (na poziomie poda lub każdego kontenera)."
-        anyPattern:
-          - spec:
-              securityContext:
-                runAsNonRoot: true
-              =(initContainers):
-                - =(securityContext):
-                    =(runAsNonRoot): true
-              containers:
-                - =(securityContext):
-                    =(runAsNonRoot): true
-          - spec:
-              =(initContainers):
-                - securityContext:
-                    runAsNonRoot: true
-              containers:
-                - securityContext:
-                    runAsNonRoot: true
+  validationActions: [Audit]   # Faza 5 krok 2: Audit -> Deny po sprawdzeniu raportów
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [dev, prod]
+  variables:
+    - name: podNonRoot
+      expression: >-
+        has(object.spec.securityContext) && has(object.spec.securityContext.runAsNonRoot)
+        && object.spec.securityContext.runAsNonRoot
+    - name: containers
+      expression: >-
+        object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers : [])
+  validations:
+    - expression: >-
+        variables.containers.all(c,
+          has(c.securityContext) && has(c.securityContext.runAsNonRoot)
+            ? c.securityContext.runAsNonRoot
+            : variables.podNonRoot)
+      message: "Pody muszą mieć runAsNonRoot: true (na poziomie poda lub każdego kontenera)."

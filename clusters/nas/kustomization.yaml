@@ -8,4 +8,4 @@ resources:
   - dayplanner-dev.yaml
   - image-automation.yaml
   - dayplanner-prod.yaml
-  # - policies.yaml        # Faza 5
+  - policies.yaml          # Faza 5: Kyverno

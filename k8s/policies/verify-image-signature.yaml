@@ -1,27 +1,38 @@
 # Wpuszcza tylko obrazy podpisane (cosign keyless) przez workflow CI z gałęzi main tego repo.
 # Podpis jest na digeście, więc retag vX.Y.Z w release.yaml go nie unieważnia.
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
 metadata:
   name: verify-dayplanner-signature
 spec:
-  webhookTimeoutSeconds: 30
-  rules:
-    - name: keyless-github-actions
-      match:
-        any:
-          - resources:
-              kinds: [Pod]
-              namespaces: [dev, prod]
-      verifyImages:
-        - imageReferences:
-            - "ghcr.io/misiekmgr/dayplanner*"
-          failureAction: Enforce
-          mutateDigest: true
-          attestors:
-            - entries:
-                - keyless:
-                    issuer: https://token.actions.githubusercontent.com
-                    subject: "https://github.com/misiekmgr/dayplanner/.github/workflows/ci.yaml@refs/heads/main"
-                    rekor:
-                      url: https://rekor.sigstore.dev
+  validationActions: [Audit]   # Faza 5 krok 2: Audit -> Deny po sprawdzeniu raportów
+  webhookConfiguration:
+    timeoutSeconds: 30
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [dev, prod]
+  matchImageReferences:
+    - glob: "ghcr.io/misiekmgr/dayplanner*"
+  validationConfigurations:
+    mutateDigest: true   # tag -> digest w podzie, żeby uruchomić dokładnie zweryfikowany obraz
+    verifyDigest: false  # obraz z tagiem jest dozwolony; mutateDigest i tak przypina zweryfikowany digest
+    required: true
+  attestors:
+    - name: ci
+      cosign:
+        keyless:
+          identities:
+            - issuer: https://token.actions.githubusercontent.com
+              subject: "https://github.com/misiekmgr/dayplanner/.github/workflows/ci.yaml@refs/heads/main"
+  validations:
+    - expression: >-
+        images.containers.map(image, verifyImageSignatures(image, [attestors.ci])).all(e, e > 0)
+      message: "Obraz dayplanner musi być podpisany przez CI z gałęzi main."

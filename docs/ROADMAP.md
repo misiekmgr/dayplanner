@@ -1064,42 +1064,43 @@ cd "$REPO_DIR/laptop" && docker compose --profile sonar up -d
 until curl -s localhost:9000/api/system/status | grep -q '"UP"'; do sleep 5; done; echo "SonarQube: http://localhost:9000 (admin/admin)"
 ```
 
-### Krok 2 — Kyverno z oszczędnymi ustawieniami
+### Krok 2 — Kyverno przez Flux (najpierw Audit, potem Deny)
+
+Kyverno instaluje Flux jak Vault i ESO: HelmRelease `k8s/platform/controllers/kyverno.yaml` (po 1 replice, bez cleanup-controllera). Polityki w `k8s/policies/` stosuje Kustomization `policies` (`dependsOn: platform-controllers`, bo potrzebuje CRD Kyverno).
+
+Polityki używają typów CEL `policies.kyverno.io/v1` (`ValidatingPolicy`, `ImageValidatingPolicy`). `ClusterPolicy` (`kyverno.io/v1`) jest od Kyverno 1.20 przestarzały i zostanie usunięty.
+
+| Polityka | Typ | Co wymusza |
+|---|---|---|
+| require-run-as-non-root | ValidatingPolicy | `runAsNonRoot: true` dla każdego kontenera (z kontenera albo z poda) |
+| require-resource-limits | ValidatingPolicy | `limits.cpu` i `limits.memory` |
+| disallow-latest-tag | ValidatingPolicy | jawny tag lub digest, zakaz `:latest` |
+| verify-dayplanner-signature | ImageValidatingPolicy | podpis cosign z workflow `ci.yaml@refs/heads/main`, podmiana tagu na digest |
+
+Wszystkie dotyczą tylko podów w namespace `dev` i `prod`.
+
+```
+# [WSL] test offline przed PR-em (Kyverno CLI z mise, podpis sprawdzany w Rekor)
+kubectl kustomize k8s/overlays/dev | kubectl create --dry-run=client -o json -f - \
+  | jq 'select(.kind=="Deployment") | {apiVersion:"v1",kind:"Pod",metadata:{name:"t",namespace:"dev"},spec:.spec.template.spec}' > /tmp/pod.json
+printf 'apiVersion: v1\nkind: Namespace\nmetadata: {name: dev, labels: {kubernetes.io/metadata.name: dev}}\n' > /tmp/ns.yaml
+kyverno apply k8s/policies/ --resource /tmp/pod.json --resource /tmp/ns.yaml   # pass: 4, fail: 0
+```
+
+1. PR z Kyverno i politykami w trybie `validationActions: [Audit]`: naruszenia trafiają tylko do raportów.
+2. Po merge sprawdź, że Kyverno działa, a pody dev/prod spełniają polityki:
 
 ```
 # [WSL]
-helm repo add kyverno https://kyverno.github.io/kyverno/ && helm repo update
-helm install kyverno kyverno/kyverno -n kyverno --create-namespace --wait \
-  --set admissionController.replicas=1 \
-  --set backgroundController.replicas=1 \
-  --set cleanupController.enabled=false \
-  --set reportsController.resources.limits.memory=128Mi
+flux get helmreleases -A                      # kyverno Ready
 kubectl -n kyverno get pods
-
-# [WSL] najpierw sucha próba polityk na istniejących zasobach (bez blokowania)
-kubectl apply -k k8s/policies --dry-run=server
-
-# [WSL] włączenie polityk przez Flux
-git switch main && git pull && git switch -c feat/kyverno-policies
-sed -i 's|^  # - policies.yaml.*|  - policies.yaml|' clusters/nas/kustomization.yaml
-git commit -am "feat: enforce Kyverno policies"
-git push -u origin HEAD && gh pr create --fill && gh pr checks --watch
-gh pr merge --squash --delete-branch && git switch main && git pull
-flux reconcile kustomization flux-system --with-source
-kubectl get clusterpolicy                     # READY True dla 4 polityk
+kubectl get validatingpolicies,imagevalidatingpolicies
 kubectl -n dev rollout restart deployment/dayplanner && kubectl -n dev rollout status deployment/dayplanner
+kubectl get policyreport -n dev -o wide       # FAIL = 0 dla podów dayplanner
+kubectl get policyreport -n prod -o wide
 ```
 
-Polityki w `k8s/policies/`:
-
-| Polityka | Co wymusza |
-|---|---|
-| require-run-as-non-root | `runAsNonRoot: true` (pod lub każdy kontener) |
-| require-resource-limits | `limits.cpu` i `limits.memory` |
-| disallow-latest-tag | jawny tag lub digest, zakaz `:latest` |
-| verify-dayplanner-signature | podpis cosign z workflow `ci.yaml@refs/heads/main`, podmiana tagu na digest |
-
-Deployment aplikacji spełnia wszystkie polityki. W v1 `require-run-as-non-root` blokowała własną aplikację. Testy odrzucenia:
+3. Drugi PR: `Audit` → `Deny` we wszystkich czterech plikach (`sed -i 's/\[Audit\]/[Deny]/' k8s/policies/*.yaml`). Potem testy odrzucenia:
 
 ```
 # [WSL] latest + root + brak limitów → odrzucone
@@ -1112,8 +1113,10 @@ kubectl -n dev run t2 --image="ghcr.io/$GH_USER/dayplanner:unsigned-test" \
   --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"t2","image":"ghcr.io/'"$GH_USER"'/dayplanner:unsigned-test","resources":{"limits":{"cpu":"100m","memory":"64Mi"}}}]}}'
 # [WSL] sprzątanie testowego tagu
 gh api -X DELETE "/user/packages/container/dayplanner/versions/$(gh api /user/packages/container/dayplanner/versions -q '.[] | select(.metadata.container.tags | index("unsigned-test")) | .id')"
-kubectl get policyreport -A
 ```
+
+Polityki działają przy tworzeniu podów, więc nie ruszają już działających. Webhook Kyverno ma `failurePolicy: Fail`: gdy Kyverno nie działa (np. tuż po restarcie VM), nowe pody w dev/prod czekają, aż wstanie.
+
 ### Weryfikacja fazy 5
 
 - [ ] Obniżenie pokrycia poniżej 80% w PR: quality gate Failed, merge zablokowany

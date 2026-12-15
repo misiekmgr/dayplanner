@@ -7,3 +7,4 @@ resources:
   - sources.yaml
   - vault.yaml
   - external-secrets.yaml
+  - kyverno.yaml
