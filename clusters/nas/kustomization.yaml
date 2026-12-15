@@ -7,5 +7,5 @@ resources:
   - platform.yaml          # Faza 3: Vault, ESO
   - dayplanner-dev.yaml
   - image-automation.yaml
-  # - dayplanner-prod.yaml # Faza 4
+  - dayplanner-prod.yaml
   # - policies.yaml        # Faza 5

@@ -933,12 +933,15 @@ gh api "repos/$GH_USER/dayplanner/environments/prod" -q '{name, rules: [.protect
 
 ### Krok 2 — pierwsze wydanie
 
-Wydanie idzie przed włączeniem prod we Flux. Dzięki temu overlay prod ma już prawdziwy tag, zanim Flux zacznie go wdrażać (placeholder `v0.0.0` skończyłby się błędem ImagePullBackOff).
+Environment `prod` musi istnieć przed pierwszym tagiem. Inaczej GitHub utworzy je automatycznie bez wymaganego recenzenta i wydanie przejdzie bez akceptacji. Wydanie idzie przed włączeniem prod we Flux. Dzięki temu overlay prod ma już prawdziwy tag, zanim Flux zacznie go wdrażać (placeholder `v0.0.0` skończyłby się błędem ImagePullBackOff).
 
 ```
-# [WSL] tag na bieżącym main
+# [WSL] tag na ostatnim commicie main zbudowanym przez CI
+#   HEAD to często commit Fluxa "update images [skip ci]" bez obrazu sha-<commit> — release by go nie znalazł
 git switch main && git pull
-git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
+SHA=$(gh run list -w CI -b main -e push -s success -L 1 --json headSha -q '.[0].headSha')
+git log --oneline -1 "$SHA"
+git tag -a v0.1.0 "$SHA" -m "v0.1.0" && git push origin v0.1.0
 
 # [WSL] zatwierdzenie wdrożenia z CLI (alternatywa: przycisk "Review deployments" w zakładce Actions)
 sleep 15
