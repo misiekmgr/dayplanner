@@ -1,23 +1,23 @@
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
 metadata:
   name: require-resource-limits
 spec:
-  background: true
-  rules:
-    - name: check-limits
-      match:
-        any:
-          - resources:
-              kinds: [Pod]
-              namespaces: [dev, prod]
-      validate:
-        failureAction: Enforce
-        message: "Każdy kontener musi mieć limits.cpu i limits.memory."
-        pattern:
-          spec:
-            containers:
-              - resources:
-                  limits:
-                    cpu: "?*"
-                    memory: "?*"
+  validationActions: [Audit]   # Faza 5 krok 2: Audit -> Deny po sprawdzeniu raportów
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: [dev, prod]
+  validations:
+    - expression: >-
+        object.spec.containers.all(c,
+          has(c.resources) && has(c.resources.limits)
+          && 'cpu' in c.resources.limits && 'memory' in c.resources.limits)
+      message: "Każdy kontener musi mieć limits.cpu i limits.memory."
