@@ -4,7 +4,7 @@ kind: ValidatingPolicy
 metadata:
   name: require-run-as-non-root
 spec:
-  validationActions: [Audit]   # Faza 5 krok 2: Audit -> Deny po sprawdzeniu raportów
+  validationActions: [Deny]
   matchConstraints:
     resourceRules:
       - apiGroups: [""]

@@ -5,7 +5,7 @@ kind: ImageValidatingPolicy
 metadata:
   name: verify-dayplanner-signature
 spec:
-  validationActions: [Audit]   # Faza 5 krok 2: Audit -> Deny po sprawdzeniu raportów
+  validationActions: [Deny]
   webhookConfiguration:
     timeoutSeconds: 30
   matchConstraints:
