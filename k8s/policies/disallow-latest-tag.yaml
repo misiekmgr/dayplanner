@@ -3,7 +3,7 @@ kind: ValidatingPolicy
 metadata:
   name: disallow-latest-tag
 spec:
-  validationActions: [Audit]   # Faza 5 krok 2: Audit -> Deny po sprawdzeniu raportów
+  validationActions: [Deny]
   matchConstraints:
     resourceRules:
       - apiGroups: [""]
