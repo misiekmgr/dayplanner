@@ -1,0 +1,80 @@
+# Baseline VM z K3s. Stan docelowy = to, co Fazy 1 i 2 zrobiły ręcznie,
+# więc na działającej VM drugi przebieg ma dać changed=0.
+- name: Baseline VM + K3s
+  hosts: k3s
+  become: true
+  vars:
+    k3s_install_script: "{{ playbook_dir }}/../../nas/k3s-vm/install-k3s.sh"
+    kubeconfig_local: "{{ lookup('env', 'HOME') }}/.kube/config"
+  tasks:
+    - name: Upgrade packages
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+        upgrade: safe
+
+    - name: Base packages
+      ansible.builtin.apt:
+        name: [qemu-guest-agent, unattended-upgrades]
+        state: present
+
+    - name: Guest agent running
+      ansible.builtin.service:
+        name: qemu-guest-agent
+        state: started
+
+    - name: Automatic security updates
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+        mode: "0644"
+
+    - name: Disable swap now
+      ansible.builtin.command: swapoff -a
+      when: ansible_swaptotal_mb > 0
+      changed_when: true
+
+    - name: Disable swap in fstab
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^([^#].*\sswap\s.*)$'
+        replace: '# \1'
+
+    # Ten sam skrypt co w Fazie 1: jedno źródło flag K3s (TLS SAN, szyfrowanie Secretów, audyt).
+    - name: Install K3s
+      ansible.builtin.script:
+        cmd: "{{ k3s_install_script }}"
+        creates: /usr/local/bin/k3s
+
+    - name: K3s node is Ready
+      ansible.builtin.command: k3s kubectl wait --for=condition=Ready node --all --timeout=120s
+      changed_when: false
+      check_mode: false
+
+    - name: Read admin kubeconfig
+      ansible.builtin.slurp:
+        src: /etc/rancher/k3s/k3s.yaml
+      register: k3s_kubeconfig
+
+    # force: false — istniejący ~/.kube/config na laptopie nie jest nadpisywany.
+    - name: Kubeconfig on the laptop (only if missing)
+      ansible.builtin.copy:
+        dest: "{{ kubeconfig_local }}"
+        content: "{{ k3s_kubeconfig.content | b64decode | replace('127.0.0.1', 'k3s.home.lan') }}"
+        mode: "0600"
+        force: false
+      delegate_to: localhost
+      become: false
+
+    - name: Check if reboot is required
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_required
+
+    # Jeden węzeł = restart wyłącza klaster, więc decyzja zostaje po Twojej stronie.
+    - name: Reboot reminder
+      ansible.builtin.debug:
+        msg: "Wymagany restart VM (nowe jądro/biblioteki): ssh -t k3s 'sudo reboot', potem unseal Vault"
+      when: reboot_required.stat.exists

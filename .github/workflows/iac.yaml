@@ -1,0 +1,38 @@
+name: IaC
+
+# Tylko statyczne sprawdzenie: runner GitHuba nie dosięgnie Vault ani VM w LAN,
+# więc plan/apply Terraform i playbook uruchamiasz z laptopa.
+on:
+  pull_request:
+    paths: ["terraform/**", "ansible/**", "nas/k3s-vm/install-k3s.sh", ".github/workflows/iac.yaml"]
+  push:
+    branches: [main]
+    paths: ["terraform/**", "ansible/**", "nas/k3s-vm/install-k3s.sh", ".github/workflows/iac.yaml"]
+
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        module: [github, vault]
+    defaults:
+      run:
+        working-directory: terraform/${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+      - run: terraform fmt -check -diff
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+
+  ansible:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ansible
+    steps:
+      - uses: actions/checkout@v7
+      - run: pipx run ansible-lint playbooks/site.yml
