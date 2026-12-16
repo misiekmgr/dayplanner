@@ -1130,169 +1130,86 @@ Polityki działają przy tworzeniu podów, więc nie ruszają już działającyc
 
 | Warstwa | Narzędzie | Zakres |
 |---|---|---|
-| System VM, K3s | Ansible | pakiety, unattended-upgrades, instalacja K3s, pobranie kubeconfig |
-| Konfiguracja GitHub i Vault | Terraform | repo, rulesety, environments, secrets; polityki i auth w Vault |
-| Zasoby w klastrze | Flux (GitOps) | aplikacja, polityki, a docelowo HelmRelease dla Vault/ESO/Kyverno |
+| System VM, K3s | Ansible (`ansible/`) | pakiety, unattended-upgrades, swap, instalacja K3s, kubeconfig na laptopie |
+| Konfiguracja GitHub | Terraform (`terraform/github`) | repo, ruleset `main`, Environment `prod` z polityką tagów `v*` |
+| Konfiguracja Vault | Terraform (`terraform/vault`) | silnik `kv`, polityki, auth kubernetes i rola `eso` |
+| Zasoby w klastrze | Flux (GitOps) | aplikacja, polityki Kyverno, HelmRelease Vault/ESO/Kyverno |
 
 Terraform nie zarządza zasobami Kubernetes, którymi zarządza Flux. Dwa narzędzia dla tych samych zasobów oznaczają ciągły dryf.
 
+Poza Terraformem zostają też wartości sekretów (`kv/dayplanner/*`, `SONAR_TOKEN`) i tokeny Vault. Terraform zapisuje wszystko, czym zarządza, jawnym tekstem w `terraform.tfstate`.
+
 ### Krok 1 — Terraform
 
-Stan: backend lokalny (`terraform.tfstate` jest w `.gitignore`) z kopią w Hyper Backup. Terraform uruchamiasz z laptopa, bo GitHub-hosted runner nie dosięgnie Vault w LAN. Zasoby, które już istnieją (repo, Environment, polityki Vault), importujesz, zamiast tworzyć je od nowa.
+Dwa osobne moduły (`terraform/github`, `terraform/vault`): każdy ma własny stan i własne poświadczenia, więc plan GitHuba nie wymaga port-forwardu do Vault. Stan jest lokalny (`*.tfstate` w `.gitignore`). Terraform uruchamiasz z laptopa, bo runner GitHuba nie dosięgnie Vault w LAN. Workflow `IaC` w CI robi tylko `fmt`, `validate` i `ansible-lint`.
+
+Zasoby już istnieją, więc są importowane blokami `import` w `imports.tf` (zamiast `terraform import` z linii poleceń). Bloki zostają w repo: dla zasobów już w stanie są no-opem, a po utracie `terraform.tfstate` kolejny `apply` odbuduje stan bez zmian w GitHubie i Vault. Dlatego lokalny stan bez backupu jest tu akceptowalny.
 
 ```
-# [WSL] 1) pliki
-mkdir -p terraform && cd terraform
-
-cat > providers.tf <<'EOF'
-terraform {
-  required_version = ">= 1.9"
-  required_providers {
-    github = { source = "integrations/github", version = "~> 6.0" }
-    vault  = { source = "hashicorp/vault", version = "~> 5.0" }
-  }
-}
-
-variable "github_owner" { type = string }
-
-provider "github" { owner = var.github_owner } # token ze zmiennej GITHUB_TOKEN
-provider "vault" {}                            # VAULT_ADDR i VAULT_TOKEN ze środowiska
-EOF
-
-cat > github.tf <<'EOF'
-data "github_user" "me" { username = var.github_owner }
-
-resource "github_repository" "dayplanner" {
-  name                   = "dayplanner"
-  visibility             = "public"
-  has_issues             = true
-  allow_merge_commit     = false
-  allow_rebase_merge     = false
-  allow_squash_merge     = true
-  delete_branch_on_merge = true
-  vulnerability_alerts   = true
-}
-
-resource "github_repository_environment" "prod" {
-  repository  = github_repository.dayplanner.name
-  environment = "prod"
-  reviewers {
-    users = [data.github_user.me.id]
-  }
-  deployment_branch_policy {
-    protected_branches     = false
-    custom_branch_policies = true
-  }
-}
-EOF
-
-cat > vault.tf <<'EOF'
-resource "vault_policy" "eso_dayplanner" {
-  name   = "eso-dayplanner"
-  policy = <<-HCL
-    path "kv/data/dayplanner/*" { capabilities = ["read"] }
-  HCL
-}
-
-resource "vault_policy" "mcp_readonly" {
-  name   = "mcp-readonly"
-  policy = <<-HCL
-    path "kv/metadata/*" { capabilities = ["list"] }
-  HCL
-}
-EOF
-
-# [WSL] 2) init + import istniejących zasobów
-export GITHUB_TOKEN=$(gh auth token) TF_VAR_github_owner=$GH_USER
-export VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=<token-admin>   # port-forward jak w Fazie 3
+# [WSL] 1) GitHub: plan ma pokazać "4 to import, 0 to add, 0 to change, 0 to destroy"
+cd "$REPO_DIR/terraform/github"
+export GITHUB_TOKEN=$(gh auth token)
 terraform init
-terraform import github_repository.dayplanner dayplanner
-terraform import github_repository_environment.prod dayplanner:prod
-terraform import vault_policy.eso_dayplanner eso-dayplanner
-terraform import vault_policy.mcp_readonly mcp-readonly
-
-# [WSL] 3) cel: plan bez zmian; różnice usuwasz w kodzie, nie w GitHubie/Vault
-terraform fmt && terraform validate
 terraform plan
-cd "$REPO_DIR"
+terraform apply          # tylko import do stanu, GitHub się nie zmienia
+terraform plan           # "No changes."
 ```
 
-Ćwiczenie: dopisz w `github.tf` zasób `github_repository_ruleset` odpowiadający rulesetowi z Fazy 2 i zaimportuj go (`terraform import github_repository_ruleset.main dayplanner:<id>`, gdzie id pochodzi z `gh api repos/$GH_USER/dayplanner/rulesets`).
+```
+# [WSL] 2) Vault: port-forward jak w Fazie 3, token admina (root) z menedżera haseł
+kubectl -n security port-forward svc/vault 8200:8200 >/dev/null 2>&1 &
+export VAULT_ADDR=http://127.0.0.1:8200
+```
+
+```
+# [WSL] 3) token — wklej sam ten wiersz, potem wpisz token
+read -rsp "Vault token: " VAULT_TOKEN && echo && export VAULT_TOKEN
+```
+
+```
+# [WSL] 4) plan ma pokazać "6 to import, 0 to add, 0 to change"
+cd "$REPO_DIR/terraform/vault"
+terraform init
+terraform plan
+terraform apply
+terraform plan           # "No changes."
+unset VAULT_TOKEN; kill %1; cd "$REPO_DIR"
+```
+
+Jeśli plan po imporcie pokazuje zmianę (`~`), kod nie odpowiada rzeczywistości. Popraw kod, nie GitHuba czy Vault, aż plan będzie pusty. Dopiero wtedy Terraform jest źródłem prawdy.
+
+**Ćwiczenie: zmiana przez Terraform.** Ruleset dopuszcza dziś merge, squash i rebase, a repo nie usuwa gałęzi po merge. Ujednolić na squash:
+
+1. W `terraform/github/github.tf` ustaw `allow_merge_commit = false`, `allow_rebase_merge = false`, `delete_branch_on_merge = true` i w rulesecie `allowed_merge_methods = ["squash"]`.
+2. `terraform plan`: 2 zasoby `~ update in-place`, 0 do usunięcia. Zmiana idzie przez PR, a `terraform apply` robisz po merge, z `main`.
+3. [przeglądarka] Settings → General (Pull Requests) i Settings → Rules → `main`: zmiana jest widoczna.
 
 ### Krok 2 — Ansible
 
-Ansible celuje w VM z Ubuntu, nie w DSM (DSM nie ma standardowego Pythona ani menedżera pakietów).
+Ansible celuje w VM z Ubuntu, nie w DSM (DSM nie ma standardowego Pythona ani menedżera pakietów). Inwentarz wskazuje alias `k3s` z `~/.ssh/config`, więc login i klucz biorą się z konfiguracji SSH z Fazy 0. Playbook instaluje K3s tym samym skryptem co w Fazie 1 (`nas/k3s-vm/install-k3s.sh`), więc flagi K3s są w jednym miejscu. Na działającej VM `creates: /usr/local/bin/k3s` pomija instalację.
 
 ```
-# [WSL] 1) inwentarz i playbook
-mkdir -p ansible/playbooks
-cat > ansible/inventory.yml <<'EOF'
-all:
-  hosts:
-    k3s:
-      ansible_host: 192.168.10.20
-      ansible_user: <uzytkownik-vm>
-      ansible_ssh_private_key_file: ~/.ssh/homelab_ed25519
-EOF
-
-cat > ansible/playbooks/site.yml <<'EOF'
-- name: Baseline VM + K3s
-  hosts: k3s
-  become: true
-  tasks:
-    - name: Upgrade packages
-      ansible.builtin.apt:
-        update_cache: true
-        cache_valid_time: 3600
-        upgrade: safe
-
-    - name: Base packages
-      ansible.builtin.apt:
-        name: [unattended-upgrades, chrony, qemu-guest-agent]
-        state: present
-
-    - name: Disable swap now
-      ansible.builtin.command: swapoff -a
-      when: ansible_swaptotal_mb > 0
-      changed_when: true
-
-    - name: Disable swap in fstab
-      ansible.builtin.replace:
-        path: /etc/fstab
-        regexp: '^([^#].*\sswap\s.*)$'
-        replace: '# \1'
-
-    - name: Install K3s (stable)
-      ansible.builtin.shell: >
-        curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=stable sh -s - server
-        --tls-san k3s.home.lan --write-kubeconfig-mode 600 --secrets-encryption
-      args:
-        creates: /usr/local/bin/k3s
-
-    - name: K3s node is Ready
-      ansible.builtin.command: k3s kubectl wait --for=condition=Ready node --all --timeout=120s
-      changed_when: false
-EOF
-
-# [WSL] 2) połączenie, sucha próba, wykonanie (-K pyta o hasło sudo na VM)
-ansible -i ansible/inventory.yml all -m ping
-ansible-playbook -i ansible/inventory.yml ansible/playbooks/site.yml -K --check --diff
-ansible-playbook -i ansible/inventory.yml ansible/playbooks/site.yml -K
-
-# [WSL] 3) idempotencja: drugi przebieg ma mieć changed=0
-ansible-playbook -i ansible/inventory.yml ansible/playbooks/site.yml -K | tail -3
-
-# [WSL] 4) commit
-git switch -c feat/iac && git add terraform/*.tf terraform/.terraform.lock.hcl ansible && git commit -m "feat: add Terraform and Ansible IaC"
-git push -u origin HEAD && gh pr create --fill
+# [WSL] 1) połączenie i sucha próba (-K pyta o hasło sudo na VM)
+cd "$REPO_DIR/ansible"
+ansible all -m ping
+ansible-playbook playbooks/site.yml -K --check --diff
 ```
+
+```
+# [WSL] 2) wykonanie, potem drugi przebieg: PLAY RECAP ma mieć changed=0
+ansible-playbook playbooks/site.yml -K
+ansible-playbook playbooks/site.yml -K | tail -3
+cd "$REPO_DIR"
+```
+
+Pierwszy przebieg może pokazać `changed` przy „Upgrade packages”, jeśli czekały aktualizacje. Jeśli playbook wypisze „Wymagany restart VM”, zrób restart w dogodnym momencie. Po nim Vault trzeba odpieczętować (Faza 3).
 
 ### Weryfikacja fazy 6
 
-- [ ] `terraform plan` po imporcie nie pokazuje zmian
+- [ ] `terraform plan` po imporcie (oba moduły) pokazuje „No changes.”
 - [ ] Zmiana rulesetu przez Terraform jest widoczna w GitHub Settings
 - [ ] Drugi przebieg playbooka: `changed=0` (idempotencja)
-- [ ] Nowa VM od zera: Ansible + `flux bootstrap` odtwarzają środowisko
+- [ ] (opcjonalnie) Nowa VM od zera: Ansible + `flux bootstrap` + unseal Vault + `terraform apply` w `terraform/vault` odtwarzają środowisko
 
 ## Strategia gałęzi i checklisty
 

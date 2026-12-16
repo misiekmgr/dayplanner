@@ -1,0 +1,6 @@
+# Użytkownik, klucz i StrictHostKeyChecking pochodzą z ~/.ssh/config (Host k3s, Faza 0),
+# więc inwentarz nie zawiera loginu ani ścieżek do kluczy.
+all:
+  hosts:
+    k3s:
+      ansible_host: k3s
